@@ -5,6 +5,7 @@ Libraries for native (C++ DLL) game mods on Windows. Each one is a folder with i
 | Library | What it does |
 |---|---|
 | [`hot-reload`](hot-reload/README.md) | Reloads a mod DLL inside a running game when it is rebuilt. For development. |
+| [`archipelago`](archipelago/README.md) | The client core of an [Archipelago](https://archipelago.gg) multiworld mod. |
 
 ## Using it in a project
 
@@ -26,8 +27,9 @@ Each library's README lists the targets it provides.
 Same as any CMake project, with presets for MSVC on Windows (`cmake --workflow --preset msvc`)
 and for cross-compiling from Linux or macOS with clang-cl (`cmake --workflow --preset cross`, in
 the Nix dev shell, which needs the Microsoft Visual Studio license accepted: see `flake.nix`).
-Built from this repository, the examples and test programs are installed to
-`build/<preset>/stage/bin`.
+The parts that aren't Windows-specific also build natively, where their tests run
+(`cmake --workflow --preset native`, in the dev shell). Built from this repository, the examples
+and test programs are installed to `build/<preset>/stage/bin`.
 
 Format with `nix fmt` (clang-format for C/C++, alejandra for Nix; `.clang-format` holds the style).
 `.clangd` points clangd at the cross build's `compile_commands.json`.

@@ -19,12 +19,15 @@
     devShells = forAll (pkgs: {
       # mkShell: stdenv's compiler builds the portable libraries natively (the native preset)
       default = pkgs.mkShell {
-        packages = with pkgs; [
-          llvmPackages.clang-unwrapped # clang-cl
-          llvmPackages.bintools-unwrapped # lld-link, llvm-rc, llvm-mt
-          cmake
-          ninja
-        ];
+        packages = with pkgs;
+          [
+            llvmPackages.clang-unwrapped # clang-cl
+            llvmPackages.bintools-unwrapped # lld-link, llvm-rc, llvm-mt
+            cmake
+            ninja
+          ]
+          # Archipelago's generator and server (an x86_64 AppImage) for archipelago/tests/smoke-test.sh
+          ++ lib.optional (stdenv.hostPlatform.system == "x86_64-linux") archipelago;
         # read by cmake/clang-cl-cross.cmake
         WINSDK_DIR = pkgs.windows.sdk;
       };
