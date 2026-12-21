@@ -1,5 +1,5 @@
 {
-  description = "mod-hot-reload: hot-reload mod DLLs inside a running game";
+  description = "game-mod-libs: libraries for native game mods";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
