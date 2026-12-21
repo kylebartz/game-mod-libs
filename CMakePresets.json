@@ -26,11 +26,21 @@
       "displayName": "Linux/macOS: clang-cl cross build (run in the Nix dev shell)",
       "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "toolchainFile": "${sourceDir}/cmake/clang-cl-cross.cmake"
+    },
+    {
+      "name": "native",
+      "inherits": "base",
+      "displayName": "Linux/macOS: native build of the portable libraries and their tests (Nix dev shell)",
+      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     }
   ],
   "buildPresets": [
     { "name": "msvc", "configurePreset": "msvc", "targets": ["install"] },
-    { "name": "cross", "configurePreset": "cross", "targets": ["install"] }
+    { "name": "cross", "configurePreset": "cross", "targets": ["install"] },
+    { "name": "native", "configurePreset": "native", "targets": ["install"] }
+  ],
+  "testPresets": [
+    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true } }
   ],
   "workflowPresets": [
     {
@@ -45,6 +55,14 @@
       "steps": [
         { "type": "configure", "name": "cross" },
         { "type": "build", "name": "cross" }
+      ]
+    },
+    {
+      "name": "native",
+      "steps": [
+        { "type": "configure", "name": "native" },
+        { "type": "build", "name": "native" },
+        { "type": "test", "name": "native" }
       ]
     }
   ]

@@ -30,7 +30,25 @@ comes back from the server, even when it belongs to the player's own world.
 So there are no offline item grants. Playing offline, the player still finds pickups and their
 checks are kept (see below), but the items behind them arrive on the next connection.
 
-### Each save knows how far it is
+### Which items a save has received
+
+The question the library answers exactly is "has this save received item instance X?".
+
+- Every item instance has a unique, stable identity: its **index** in the slot's ReceivedItems
+  list. The server only ever appends to that list and never reorders it. Every item the API hands
+  out (`apc::Item`) carries its `index`.
+- For items from real locations, (finding player, location) is unique too. Items with special
+  locations are only unique by index: the spec reserves IDs ≤ 0 for Archipelago and names
+  location `-1` (*Cheat Console*: `!getitem`, admin `/send`) and `-2` (*Server*: typically the
+  starting inventory). Identical entries (same item, location and finder) are distinct
+  instances and are never deduplicated by content.
+- Items are applied **strictly in order**, so the instances a save has received are always the
+  first N of the list. `applied_count` *is* that set, stored as one number: exact, not an
+  approximation. It never depends on how the game represents items (stacks, merged potions), so
+  the game's own data is never consulted to decide what was received.
+- Out of order is not allowed. If the game can't apply an item right now, the integration either
+  waits (later items queue behind it), or delivers it in a form the save can always hold
+  (storage, a mailbox), which counts as applied.
 
 A game save is **bound** to one slot. The binding (`apc::SaveBinding`) stores:
 
@@ -40,14 +58,13 @@ A game save is **bound** to one slot. The binding (`apc::SaveBinding`) stores:
 | `slot`, `slot_name` | the slot number, and the name used to connect |
 | `applied_count` | how many entries of the slot's item list this save has applied |
 
-The game stores the binding *in its save*, written together with the rest of the save, so it
-rolls back with the save. The library offers `encode()` / `decode()` for a one-line text form.
+The real requirement: **`applied_count` is saved in the same save write as the items' effects**,
+so the two always roll back together. The game stores the binding in its save; the library
+offers `encode()` / `decode()` for a one-line text form.
 
 On every connect (and resync) the server sends its whole list. The library replays it from the
 save's `applied_count`: every item at index `applied_count` and later is offered to the game, in
-order, and each one the game applies moves `applied_count` up by one. Items are identified by
-index only and are never deduplicated by content: two identical entries (same item, location and
-finder) are two items.
+order, and each one the game applies moves `applied_count` up by one.
 
 What follows from that:
 
@@ -60,11 +77,43 @@ What follows from that:
 - A save bound to **another seed or slot** is refused, not mixed: the library sends nothing for it
   and offers it no items, and reports a binding problem the game shows to the player. It never
   sends one multiworld's checks to another.
-- If the server's list is **shorter than `applied_count`** (a room re-hosted without its save), the
-  library offers nothing and reports `ServerRolledBack` instead of granting anything twice.
+- If the server's list is **shorter than `applied_count`** (a different or regenerated room under
+  the same seed, or one re-hosted without its save), the save is refused the same way: the
+  library offers nothing and reports `ServerRolledBack` instead of granting anything twice. (A
+  re-hosted room whose list has since grown past `applied_count` again can't be told apart from
+  the right one; that would need a hash of the applied entries in the binding, which isn't built.)
+
+### Handing items to the game
 
 The game decides when an item can be applied (not during a loading screen, a cutscene, a menu,
-or while the player is dead). Items wait in the library until then.
+or while the player is dead). Items wait in the library until then, and a slot can have many:
+joining a long-running multiworld can mean 10,000 items to replay.
+
+- The I/O thread parses and queues items. The game thread **pulls** them when it is ready; the
+  library never pushes them.
+- `pending_items(max)` returns a batch of up to `max` items, in list order, all of one **mode**:
+  - **Catch-up**: the backlog from `applied_count`, after connecting or loading a save. Apply it
+    silently and show one summary ("received 37 items").
+  - **Live**: items that arrived during play. Only these deserve a notification each.
+- The game sets its own **budget per tick**: it takes up to N items, or stops when its time is
+  up, reports how many it applied with `mark_applied(count)`, and continues next tick. Order is
+  kept.
+- `count_by_item(batch.items)` turns a batch into (item id, count) pairs, so a game can add 37 of
+  one item in one call. The entries stay available for items where order matters (progressive
+  items).
+- `applied_count` advances only for items the game reports applied, and is written only by the
+  game's own save, together with the items' effects; never one save per item. If the game
+  crashes mid-batch, both roll back to the last save and the items are offered again.
+- What happens at an inventory cap is the game's policy, but it must not be silent:
+  `report_overflow(item, what)` logs it. The game then either leaves the item pending (later
+  items wait behind it) and retries, or delivers it in a form the save can always hold (storage,
+  a mailbox, a conversion) and marks it applied. Items are never dropped silently.
+
+On the network side the same scale applies: the library sends one batched `LocationScouts` for
+all of the slot's locations at connect (never one per pickup; `scouted(location)` answers from
+it), apclientpp caches each game's data package by checksum in Archipelago's shared cache, and
+prints for the UI are filtered to the ones that involve this slot and rate limited (see
+`Config`).
 
 ## Checks belong to the slot, not to a save
 
@@ -101,7 +150,9 @@ library gives the UI what it needs to say why:
 - `check()` returns whether the check is being **sent** now or was **saved and sends on
   reconnect**.
 - `checks()` lists every logged check as pending or confirmed by the server, and
-  `pending_check_count()` counts the pending ones.
+  `pending_check_count()` counts the pending ones. Confirmation comes from the server's
+  `checked_locations`, so it is only known once connected in this session: offline, after a
+  restart, every logged check counts as pending until the next connection says otherwise.
 
 ### The goal
 
@@ -200,8 +251,8 @@ connect before a new save starts making checks.
   call. Every call the game makes (`check`, `goal`, `say`, `send_death`, `load_save`, ...) is
   thread-safe and never waits for the network. Only `check()` and `goal()` touch the disk (one
   small append each).
-- Items are applied only when the game says so: it takes `pending_items()` and reports each one
-  applied with `mark_applied(index)`, in order, on its own thread.
+- Items are applied only when the game says so: it takes `pending_items()` and reports what it
+  applied with `mark_applied(count)`, in order, on its own thread.
 
 ## Events
 
@@ -219,6 +270,27 @@ connect before a new save starts making checks.
 | `Print` | a chat or server message, as plain text |
 | `DeathLink` | another player died (with DeathLink on); our own echoes are filtered out |
 | `Log` | a warning or note for the mod's log (check log warnings, unknown IDs, ...) |
+
+## Integrating a game
+
+Guidance for the code between this library and a game.
+
+- The only thing a game saves about received items is `applied_count` (in the binding). There
+  is no per-item "already granted" cache: it would be a second copy of the truth that can drift.
+- As extra protection (not the mechanism: that is `applied_count`), apply **unique items** (key
+  items, abilities, upgrades, story flags) idempotently, as "make sure the player has X", never
+  "add X". Replaying them is then harmless, and a wrong `applied_count` caused by a bug fixes
+  itself for them. **Consumables** can only be counted, so `applied_count` is their only record.
+- Store the binding **inside the game's own save** if at all possible, so it is written in the same
+  save as the items' effects. A separate file can get out of step with the save on a crash; a game
+  that has to use one must document that risk.
+- Treat `ServerRolledBack` (`applied_count` greater than the server's item count: a different or
+  regenerated room) like a seed or slot mismatch: refuse the save with a clear message.
+- Optionally, offer a "re-apply unique items" action for support: walk `received_items()` and
+  make sure the player has every unique item in it. It is safe because it is idempotent, and it
+  fixes saves broken by a bug without duplicating consumables.
+- Connect before a new save starts making checks (see
+  [Saves that are not bound yet](#saves-that-are-not-bound-yet)).
 
 ## Not built yet
 

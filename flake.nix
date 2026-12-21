@@ -17,7 +17,8 @@
         }));
   in {
     devShells = forAll (pkgs: {
-      default = pkgs.mkShellNoCC {
+      # mkShell: stdenv's compiler builds the portable libraries natively (the native preset)
+      default = pkgs.mkShell {
         packages = with pkgs; [
           llvmPackages.clang-unwrapped # clang-cl
           llvmPackages.bintools-unwrapped # lld-link, llvm-rc, llvm-mt
