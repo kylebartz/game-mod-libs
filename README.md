@@ -99,3 +99,7 @@ end-to-end test.
 - Keep state that must survive reloads in `host.state<T>()`: plain data only, and no pointers
   into the mod's own code or globals (they move on reload). A connection object (a socket) can't
   survive a reload; reconnect in `init`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
