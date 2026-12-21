@@ -77,18 +77,22 @@ void logf(const char* level, const char* format, ...) {
 
 const char* level_name(mhr_log_level level) {
   switch (level) {
-    case MHR_LOG_DEBUG: return "DEBUG";
-    case MHR_LOG_INFO: return "INFO";
-    case MHR_LOG_WARN: return "WARN";
-    default: return "ERROR";
+    case MHR_LOG_DEBUG:
+      return "DEBUG";
+    case MHR_LOG_INFO:
+      return "INFO";
+    case MHR_LOG_WARN:
+      return "WARN";
+    default:
+      return "ERROR";
   }
 }
 
 // a path as UTF-8, for logs and replies
 std::string narrow(const fs::path& path) {
   const std::wstring& wide = path.native();
-  int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr,
-                                 0, nullptr, nullptr);
+  int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0,
+                                 nullptr, nullptr);
   std::string out(size > 0 ? size : 0, '\0');
   if (size > 0) {
     WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), size,
@@ -173,8 +177,8 @@ std::recursive_mutex mod_mutex;  // load, unload and reload run one at a time
 HMODULE mod_module;
 mhr_mod_shutdown_fn mod_shutdown;
 bool mod_loaded;
-unsigned generation;   // successful loads so far
-unsigned attempts;     // load attempts so far (each gets its own copy folder)
+unsigned generation;  // successful loads so far
+unsigned attempts;    // load attempts so far (each gets its own copy folder)
 std::string last_error;
 FILETIME attempted_write_time;  // the mod file version last loaded (or tried)
 mhr_host current_host;
@@ -253,13 +257,14 @@ bool load() {
                 MHR_MOD_INIT_NAME, MHR_MOD_SHUTDOWN_NAME);
   }
 
-  current_host = mhr_host{MHR_ABI_VERSION, generation, nullptr,   host_log,
-                          host_hook,       host_unhook, host_state};
+  current_host =
+      mhr_host{MHR_ABI_VERSION, generation, nullptr, host_log, host_hook, host_unhook, host_state};
   DWORD exception = 0;
   int result = call_init(init, &current_host, &exception);
   if (exception || result != 0) {
     remove_all_hooks();  // the module stays mapped: hooks or threads may have run its code
-    if (exception) return fail("the mod crashed in %s (exception 0x%08lx)", MHR_MOD_INIT_NAME, exception);
+    if (exception)
+      return fail("the mod crashed in %s (exception 0x%08lx)", MHR_MOD_INIT_NAME, exception);
     return fail("the mod's %s returned %d", MHR_MOD_INIT_NAME, result);
   }
 
@@ -329,11 +334,21 @@ std::string json_string(const std::string& s) {
   std::string out = "\"";
   for (char c : s) {
     switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
       default:
         if (static_cast<unsigned char>(c) < 0x20) {
           char escaped[8];
@@ -369,7 +384,8 @@ std::string run_command(const std::string& line) {
   if (command == "reload" || command == "load") {
     bool ok = command == "reload" ? reload() : load();
     std::lock_guard lock(mod_mutex);
-    return ok ? "ok: generation " + std::to_string(generation - 1) + "\n" : "error: " + last_error + "\n";
+    return ok ? "ok: generation " + std::to_string(generation - 1) + "\n"
+              : "error: " + last_error + "\n";
   }
   if (command == "unload") {
     unload();
@@ -389,7 +405,8 @@ std::string run_command(const std::string& line) {
 
 void serve(SOCKET client) {
   DWORD timeout = 5000;
-  setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
+  setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
+             sizeof timeout);
   std::string line;
   char buffer[256];
   while (line.find('\n') == std::string::npos && line.size() < 1024) {

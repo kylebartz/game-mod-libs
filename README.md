@@ -92,6 +92,9 @@ the Nix dev shell, which needs the Microsoft Visual Studio license accepted: see
 `powershell -ExecutionPolicy Bypass -File build/<preset>/stage/bin/reload-test.ps1` runs the
 end-to-end test.
 
+Format with `nix fmt` (clang-format for C/C++, alejandra for Nix; `.clang-format` holds the style).
+`.clangd` points clangd at the cross build's `compile_commands.json`.
+
 ## Writing a reloadable mod
 
 - Start threads in `init`, and stop *and wait for* them in `shutdown`.

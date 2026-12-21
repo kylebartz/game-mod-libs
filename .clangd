@@ -1,0 +1,3 @@
+# compile_commands.json from the cross preset (cmake --workflow --preset cross)
+CompileFlags:
+  CompilationDatabase: build/cross

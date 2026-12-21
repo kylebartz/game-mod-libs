@@ -10,12 +10,12 @@
 // Define a mod's entry points:
 //   MHR_MOD(on_init, on_shutdown)
 // with  bool on_init(mhr::Host& host)  and  void on_shutdown().
-#define MHR_MOD(init_fn, shutdown_fn)                                       \
-  extern "C" MHR_EXPORT int mhr_mod_init(const mhr_host* raw) {            \
-    if (!raw || raw->abi_version != MHR_ABI_VERSION) return -1;            \
-    ::mhr::detail::instance = ::mhr::Host(*raw);                           \
-    return init_fn(::mhr::host()) ? 0 : 1;                                 \
-  }                                                                         \
+#define MHR_MOD(init_fn, shutdown_fn)                           \
+  extern "C" MHR_EXPORT int mhr_mod_init(const mhr_host* raw) { \
+    if (!raw || raw->abi_version != MHR_ABI_VERSION) return -1; \
+    ::mhr::detail::instance = ::mhr::Host(*raw);                \
+    return init_fn(::mhr::host()) ? 0 : 1;                      \
+  }                                                             \
   extern "C" MHR_EXPORT void mhr_mod_shutdown(void) { shutdown_fn(); }
 
 namespace mhr {

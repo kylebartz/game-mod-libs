@@ -29,6 +29,16 @@
       };
     });
 
-    formatter = forAll (pkgs: pkgs.alejandra);
+    # `nix fmt`: clang-format (the dev shell's, so versions match) for C/C++, alejandra for Nix
+    formatter = forAll (pkgs:
+      pkgs.writeShellApplication {
+        name = "fmt";
+        runtimeInputs = [pkgs.llvmPackages.clang-unwrapped pkgs.alejandra];
+        text = ''
+          cd "$(git rev-parse --show-toplevel)"
+          git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format -i
+          git ls-files -z -- '*.nix' | xargs -0 -r alejandra -q
+        '';
+      });
   };
 }

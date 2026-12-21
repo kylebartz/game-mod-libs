@@ -1,0 +1,7 @@
+# Google style, 100 columns. Includes are not sorted: Windows headers depend on their order
+# (winsock2.h before windows.h).
+BasedOnStyle: Google
+ColumnLimit: 100
+DerivePointerAlignment: false
+PointerAlignment: Left
+SortIncludes: Never

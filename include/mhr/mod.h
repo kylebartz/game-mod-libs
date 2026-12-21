@@ -29,29 +29,29 @@ typedef enum mhr_log_level {
 } mhr_log_level;
 
 typedef struct mhr_host {
-  uint32_t abi_version;  /* MHR_ABI_VERSION of the host */
-  uint32_t generation;   /* 0 on the first load, +1 for every reload */
-  void *ctx;             /* pass to every function below */
+  uint32_t abi_version; /* MHR_ABI_VERSION of the host */
+  uint32_t generation;  /* 0 on the first load, +1 for every reload */
+  void* ctx;            /* pass to every function below */
 
-  void (*log)(void *ctx, mhr_log_level level, const char *message);
+  void (*log)(void* ctx, mhr_log_level level, const char* message);
 
   /* Install a hook: calls to target go to detour; *original receives a function that runs the
    * original code. The host owns every hook and removes those still installed when the mod is
    * unloaded, so a mod that crashes or forgets cannot leave hooks into code that is gone.
    * Returns 0 on success. */
-  int (*hook)(void *ctx, void *target, void *detour, void **original);
-  int (*unhook)(void *ctx, void *target);
+  int (*hook)(void* ctx, void* target, void* detour, void** original);
+  int (*unhook)(void* ctx, void* target);
 
   /* Memory that survives reloads, by name: zero-filled the first time, the same block on every
    * later call with the same name and size. NULL if the size differs from the first call. Never
    * store pointers into the mod's own code or data here: those change on reload. */
-  void *(*state)(void *ctx, const char *name, size_t size);
+  void* (*state)(void* ctx, const char* name, size_t size);
 } mhr_host;
 
 /* What the mod exports. mhr_mod_init returns 0 if the mod started. mhr_mod_shutdown must stop
  * the mod's threads and undo what it did outside the host (memory it patched by hand, objects it
  * created in the game); the host removes the mod's hooks after it returns. */
-typedef int (*mhr_mod_init_fn)(const mhr_host *host);
+typedef int (*mhr_mod_init_fn)(const mhr_host* host);
 typedef void (*mhr_mod_shutdown_fn)(void);
 
 #define MHR_MOD_INIT_NAME "mhr_mod_init"
