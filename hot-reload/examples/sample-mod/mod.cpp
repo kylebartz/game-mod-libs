@@ -1,9 +1,11 @@
 // Sample mod: hooks the fake game's game_score() and adds SAMPLE_BONUS to it. Built twice with
 // different bonuses, so a test can swap one build for the other and watch the game's output
-// change without restarting it. Counts its calls in state that survives reloads.
+// change without restarting it. Counts its calls in state that survives reloads, and answers the
+// command `bonus` on the host's port.
 #include <windows.h>
 
 #include <gml/mod.hpp>
+#include <string_view>
 
 namespace {
 
@@ -20,6 +22,12 @@ int score_detour(int round) {
   return original_score(round) + SAMPLE_BONUS;
 }
 
+bool on_command(std::string_view line, const gml::mod::Reply& reply) {
+  if (line != "bonus") return false;
+  reply.print("bonus %d, %ld calls", SAMPLE_BONUS, counters->calls);
+  return true;
+}
+
 bool on_init(gml::mod::Host& host) {
   counters = host.state<Counters>("sample-mod.counters");
   void* target = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(nullptr), "game_score"));
@@ -28,6 +36,7 @@ bool on_init(gml::mod::Host& host) {
     return false;
   }
   if (!host.hook(target, &score_detour, &original_score)) return false;
+  host.on_command(&on_command);
   host.info("sample mod (bonus %d) loaded, generation %u, %ld calls so far", SAMPLE_BONUS,
             host.generation(), counters->calls);
   return true;

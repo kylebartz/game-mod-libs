@@ -2,7 +2,8 @@
 #   powershell -ExecutionPolicy Bypass -File reload-test.ps1
 # Starts fake-game.exe (which loads hot-reload-host.dll and through it sample-mod.dll, bonus 1), then
 # checks that replacing the mod file, and the reload/unload/load commands, change what the
-# running game computes, and that the mod's state survives reloads.
+# running game computes, that the mod's state survives reloads, and that commands the host
+# doesn't know reach the mod's handler only while the mod is loaded.
 param([int]$Port = 27050, [int]$Timeout = 15)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -44,14 +45,26 @@ try {
   Wait-Bonus 2 'file change reloaded the mod'
 
   $status = Send-Command status | ConvertFrom-Json
-  if (-not $status.loaded -or $status.generation -ne 1) { throw "status: $(Send-Command status)" }
-  "ok   status reports generation 1"
+  if (-not $status.loaded -or $status.generation -ne 1 -or -not $status.commands) {
+    throw "status: $(Send-Command status)"
+  }
+  "ok   status reports generation 1 and the mod's command handler"
+
+  $reply = Send-Command bonus
+  if ($reply -notmatch '^bonus 2, \d+ calls$') { throw "bonus replied: $reply" }
+  "ok   a mod command reached the mod ($reply)"
+  $reply = Send-Command nonsense
+  if ($reply -notmatch "^error: .*the mod doesn't know it either$") { throw "nonsense replied: $reply" }
+  "ok   a command neither knows is an error"
 
   $reply = Send-Command reload
   if ($reply -ne 'ok: generation 2') { throw "reload replied: $reply" }
   Wait-Bonus 2 'reload command'
   [void](Send-Command unload)
   Wait-Bonus 0 'unload removed the hook'
+  $reply = Send-Command bonus
+  if ($reply -notmatch '^error: .*no mod loaded$') { throw "bonus after unload replied: $reply" }
+  "ok   no mod command while unloaded"
   [void](Send-Command load)
   Wait-Bonus 2 'load command'
 

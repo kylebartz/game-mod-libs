@@ -8,8 +8,11 @@
 //   watch = 1         ; reload when the mod file changes
 //
 // Reloading is safe because the host, not the mod, owns everything that outlives a call into the
-// mod: hooks (removed by the host on unload), and state blocks (kept across reloads). Old copies
-// of the mod are never unmapped, because a game thread may still be running their code.
+// mod: hooks (removed by the host on unload), state blocks (kept across reloads) and the mod's
+// command handler (forgotten on unload). Old copies of the mod are never unmapped, because a game
+// thread may still be running their code.
+//
+// Commands the host doesn't know itself go to the mod's command handler, if it set one.
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -186,6 +189,20 @@ void remove_all_hooks() {
   logf("INFO", "removed the mod's %zu hook(s)", targets.size());
 }
 
+// --- the mod's command handler (set from init, or from any of the mod's threads) ---
+
+std::mutex command_mutex;
+gml_mod_command_fn command_handler;
+void* command_user;
+
+void host_set_command_handler(void*, gml_mod_command_fn handler, void* user) {
+  std::lock_guard lock(command_mutex);
+  command_handler = handler;
+  command_user = handler ? user : nullptr;
+}
+
+void forget_command_handler() { host_set_command_handler(nullptr, nullptr, nullptr); }
+
 // --- the mod ---
 
 std::recursive_mutex mod_mutex;  // load, unload and reload run one at a time
@@ -203,6 +220,16 @@ gml_mod_host current_host;
 int call_init(gml_mod_init_fn init, const gml_mod_host* host, DWORD* exception) {
   __try {
     return init(host);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    *exception = GetExceptionCode();
+    return INT_MIN;
+  }
+}
+
+int call_command(gml_mod_command_fn handler, void* user, const char* line, gml_mod_reply_fn reply,
+                 void* reply_ctx, DWORD* exception) {
+  __try {
+    return handler(user, line, reply, reply_ctx);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     *exception = GetExceptionCode();
     return INT_MIN;
@@ -272,12 +299,14 @@ bool load() {
                 GML_MOD_INIT_NAME, GML_MOD_SHUTDOWN_NAME);
   }
 
-  current_host = gml_mod_host{GML_MOD_ABI_VERSION, generation,  nullptr,   host_log,
-                              host_hook,           host_unhook, host_state};
+  current_host =
+      gml_mod_host{GML_MOD_ABI_VERSION, generation,  nullptr,    host_log,
+                   host_hook,           host_unhook, host_state, host_set_command_handler};
   DWORD exception = 0;
   int result = call_init(init, &current_host, &exception);
   if (exception || result != 0) {
     remove_all_hooks();  // the module stays mapped: hooks or threads may have run its code
+    forget_command_handler();
     if (exception)
       return fail("the mod crashed in %s (exception 0x%08lx)", GML_MOD_INIT_NAME, exception);
     return fail("the mod's %s returned %d", GML_MOD_INIT_NAME, result);
@@ -300,6 +329,7 @@ void unload() {
     logf("ERROR", "the mod crashed in %s (exception 0x%08lx)", GML_MOD_SHUTDOWN_NAME, exception);
   }
   remove_all_hooks();
+  forget_command_handler();
   // The module is deliberately not freed (see the top of this file).
   mod_module = nullptr;
   mod_shutdown = nullptr;
@@ -377,6 +407,45 @@ std::string json_string(const std::string& s) {
   return out + "\"";
 }
 
+void append_reply(void* reply, const char* text) {
+  if (text) static_cast<std::string*>(reply)->append(text);
+}
+
+constexpr const char* host_commands = "status, reload, load, unload, log [lines]";
+
+// A command the host doesn't know goes to the mod's handler, under mod_mutex: never while the
+// mod is being loaded, unloaded or reloaded, and one at a time.
+std::string run_mod_command(const std::string& line) {
+  std::lock_guard lock(mod_mutex);
+  gml_mod_command_fn handler;
+  void* user;
+  {
+    std::lock_guard handler_lock(command_mutex);
+    handler = mod_loaded ? command_handler : nullptr;
+    user = command_user;
+  }
+  if (!handler) {
+    return std::string("error: unknown command; host commands: ") + host_commands +
+           (mod_loaded ? "; the mod takes none" : "; no mod loaded") + "\n";
+  }
+  std::string reply;
+  DWORD exception = 0;
+  int result = call_command(handler, user, line.c_str(), append_reply, &reply, &exception);
+  if (exception) {
+    logf("ERROR", "the mod crashed handling the command \"%s\" (exception 0x%08lx)", line.c_str(),
+         exception);
+    char error[96];
+    std::snprintf(error, sizeof error, "error: the mod crashed (exception 0x%08lx)\n", exception);
+    return error;
+  }
+  if (result != 0) {
+    return std::string("error: unknown command; host commands: ") + host_commands +
+           "; the mod doesn't know it either\n";
+  }
+  if (reply.empty() || reply.back() != '\n') reply += '\n';
+  return reply;
+}
+
 std::string run_command(const std::string& line) {
   std::string command = line.substr(0, line.find(' '));
   std::string argument = line.find(' ') == std::string::npos ? "" : line.substr(line.find(' ') + 1);
@@ -388,11 +457,18 @@ std::string run_command(const std::string& line) {
       std::lock_guard hooks_lock(hook_mutex);
       hook_count = hooks.size();
     }
-    char numbers[160];
+    bool commands;
+    {
+      std::lock_guard handler_lock(command_mutex);
+      commands = command_handler != nullptr;
+    }
+    char numbers[192];
     std::snprintf(numbers, sizeof numbers,
-                  "\"loaded\":%s,\"generation\":%u,\"hooks\":%zu,\"pid\":%lu,\"abi\":%d",
+                  "\"loaded\":%s,\"generation\":%u,\"hooks\":%zu,\"commands\":%s,\"pid\":%lu,"
+                  "\"abi\":%d",
                   mod_loaded ? "true" : "false", mod_loaded ? generation - 1 : generation,
-                  hook_count, GetCurrentProcessId(), GML_MOD_ABI_VERSION);
+                  hook_count, commands ? "true" : "false", GetCurrentProcessId(),
+                  GML_MOD_ABI_VERSION);
     return "{\"mod\":" + json_string(narrow(config.mod)) + "," + numbers +
            ",\"lastError\":" + json_string(last_error) + "}\n";
   }
@@ -415,7 +491,7 @@ std::string run_command(const std::string& line) {
     for (size_t i = start; i < recent.size(); ++i) out += recent[i] + "\n";
     return out;
   }
-  return "error: unknown command; commands: status, reload, load, unload, log [lines]\n";
+  return run_mod_command(line);
 }
 
 void serve(SOCKET client) {

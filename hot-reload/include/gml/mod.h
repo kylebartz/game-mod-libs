@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to gml_mod_host. */
-#define GML_MOD_ABI_VERSION 1
+#define GML_MOD_ABI_VERSION 2
 
 typedef enum gml_mod_log_level {
   GML_MOD_LOG_DEBUG = 0,
@@ -27,6 +27,16 @@ typedef enum gml_mod_log_level {
   GML_MOD_LOG_WARN = 2,
   GML_MOD_LOG_ERROR = 3,
 } gml_mod_log_level;
+
+/* Appends text to the reply of the command being handled. */
+typedef void (*gml_mod_reply_fn)(void* reply_ctx, const char* text);
+
+/* Handles a command line sent to the loader (the hot-reload host's port) that the loader doesn't
+ * know itself: `line` is the whole line, without its newline. Write the reply with
+ * reply(reply_ctx, ...), any number of times. Return 0 if the mod knows the command, nonzero if
+ * not; the loader then replies with an error. Runs on the loader's thread, not a game thread. */
+typedef int (*gml_mod_command_fn)(void* user, const char* line, gml_mod_reply_fn reply,
+                                  void* reply_ctx);
 
 typedef struct gml_mod_host {
   uint32_t abi_version; /* GML_MOD_ABI_VERSION of the host */
@@ -46,6 +56,11 @@ typedef struct gml_mod_host {
    * later call with the same name and size. NULL if the size differs from the first call. Never
    * store pointers into the mod's own code or data here: those change on reload. */
   void* (*state)(void* ctx, const char* name, size_t size);
+
+  /* Since ABI 2. Set the mod's command handler (NULL: none), called with `user`. The loader
+   * forgets it when the mod is unloaded, and never calls it during the mod's init or shutdown or
+   * at the same time as itself. A loader without commands (a release) may ignore it. */
+  void (*set_command_handler)(void* ctx, gml_mod_command_fn handler, void* user);
 } gml_mod_host;
 
 /* What the mod exports. gml_mod_init returns 0 if the mod started. gml_mod_shutdown must stop

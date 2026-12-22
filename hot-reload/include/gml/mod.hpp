@@ -3,6 +3,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <string_view>
 #include <type_traits>
 
 #include "mod.h"
@@ -19,6 +20,29 @@
   extern "C" GML_MOD_EXPORT void gml_mod_shutdown(void) { shutdown_fn(); }
 
 namespace gml::mod {
+
+// The reply to a command (Host::on_command): text appended in order.
+class Reply {
+ public:
+  Reply(gml_mod_reply_fn write, void* ctx) : write_(write), ctx_(ctx) {}
+
+  void text(const char* s) const { write_(ctx_, s); }
+  void print(const char* format, ...) const {
+    char line[1024];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(line, sizeof line, format, args);
+    va_end(args);
+    write_(ctx_, line);
+  }
+
+ private:
+  gml_mod_reply_fn write_;
+  void* ctx_;
+};
+
+// A command handler: true if it knew the command. `line` is the whole command line.
+using CommandHandler = bool (*)(std::string_view line, const Reply& reply);
 
 class Host {
  public:
@@ -64,6 +88,14 @@ class Host {
     return static_cast<T*>(raw_.state(raw_.ctx, name, sizeof(T)));
   }
 
+  // Handle the commands the loader doesn't know itself (the hot-reload host's port: `log`,
+  // `status` and the like stay the host's). Set it in init; the host forgets it on unload.
+  void on_command(CommandHandler handler) const {
+    if (!raw_.set_command_handler) return;
+    if (!handler) return raw_.set_command_handler(raw_.ctx, nullptr, nullptr);
+    raw_.set_command_handler(raw_.ctx, &dispatch, reinterpret_cast<void*>(handler));
+  }
+
   const gml_mod_host& raw() const { return raw_; }
 
  private:
@@ -71,6 +103,11 @@ class Host {
     char line[1024];
     std::vsnprintf(line, sizeof line, format, args);
     raw_.log(raw_.ctx, level, line);
+  }
+
+  static int dispatch(void* user, const char* line, gml_mod_reply_fn write, void* reply_ctx) {
+    auto handler = reinterpret_cast<CommandHandler>(user);
+    return handler(line ? line : "", Reply(write, reply_ctx)) ? 0 : 1;
   }
 
   gml_mod_host raw_{};

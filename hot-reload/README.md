@@ -12,6 +12,7 @@ code. So the host, not the mod, owns what outlives a call into the mod:
 
 - **Hooks** go through the host, which removes any the mod left installed when it unloads.
 - **State** that must survive a reload lives in blocks the host keeps (`host.state<T>("name")`).
+- The mod's **command handler** is forgotten when it unloads.
 - Old copies of the mod are never unmapped, since a game thread may still be running them.
 
 ## The contract
@@ -28,8 +29,15 @@ In C++, `include/gml/mod.hpp` wraps it:
 ```cpp
 #include <gml/mod.hpp>
 
+bool on_command(std::string_view line, const gml::mod::Reply& reply) {
+  if (line != "ping") return false;  // not ours: the host replies with an error
+  reply.print("pong");
+  return true;
+}
+
 bool on_init(gml::mod::Host& host) {
   host.info("loaded, generation %u", host.generation());
+  host.on_command(&on_command);
   return host.hook(target, &my_detour, &original);
 }
 void on_shutdown() {}
@@ -86,6 +94,12 @@ Connect to `127.0.0.1:<port>`, send one line, read the reply until the connectio
 | `reload` | `ok: generation N` or `error: ...` |
 | `load`, `unload` | load or unload without the other half |
 | `log [lines]` | the host's and the mod's recent log lines (default 50) |
+| anything else | the mod's command handler's reply, or `error: ...` if there is none or it doesn't know the command |
+
+`status` also says whether the mod has set a command handler (`commands`). The handler runs on
+the host's command thread, never during a load, unload or reload, and one command at a time; to
+touch the game, hand the work to a game thread and wait for it. A crash in it is caught and
+logged. The host's own commands come first: a mod can't take `status` or `log`.
 
 ## Testing
 
@@ -98,6 +112,7 @@ end-to-end test.
 
 - Start threads in `init`, and stop *and wait for* them in `shutdown`.
 - Hook through the host. Patches made by hand must be undone in `shutdown`.
+- Set the command handler in `init` (`host.on_command`); a command arrives on the host's thread.
 - Keep state that must survive reloads in `host.state<T>()`: plain data only, and no pointers
   into the mod's own code or globals (they move on reload). A connection object (a socket) can't
   survive a reload; reconnect in `init`.
