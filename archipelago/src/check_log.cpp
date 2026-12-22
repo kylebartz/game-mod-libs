@@ -273,24 +273,48 @@ std::vector<std::string> CheckLog::take_warnings() { return std::exchange(warnin
 
 void CheckLog::warn(std::string message) { warnings_.push_back(std::move(message)); }
 
-// Entries are already in memory; this puts them on disk.
+bool CheckLog::retry_writes() { return unwritten_.empty() || write({}); }
+
+// Entries are already in memory; this puts them on disk, with any that failed before. A failed
+// write keeps them as unwritten (said once, not on every retry) until a write succeeds.
 bool CheckLog::write(const std::vector<LogEntry>& entries) {
   if (!open_) return false;
   if (!writable_) {
     warn("check log not written (" + error_ + "); kept in memory and still sent");
     return false;
   }
-  if (!file_unchanged()) return merge_and_rewrite();
-  std::FILE* f = text::open_file(path_, "ab");
-  std::string lines = ends_with_newline_ ? "" : "\n";
-  for (const auto& e : entries) lines += format_entry(e);
-  if (!f || !text::write_all(f, lines)) {
-    warn("can't append to " + path_.string() + "; kept in memory and still sent");
-    return false;
+  bool was_failing = !unwritten_.empty();
+  unwritten_.insert(unwritten_.end(), entries.begin(), entries.end());
+  bool ok = false;
+  std::string why;
+  if (!file_unchanged()) {
+    ok = merge_and_rewrite(why);  // writes everything we know, unwritten entries included
+  } else {
+    std::FILE* f = text::open_file(path_, "ab");
+    std::string lines = ends_with_newline_ ? "" : "\n";
+    for (const auto& e : unwritten_) lines += format_entry(e);
+    ok = f && text::write_all(f, lines);
+    if (ok) {
+      ends_with_newline_ = true;
+      remember_file_state();
+    } else {
+      why = "can't append to " + path_.string() + (f ? "" : " (it is locked or read-only)");
+      // A partial append leaves the file changed: the next try merges and rewrites it.
+    }
   }
-  ends_with_newline_ = true;
-  remember_file_state();
-  return true;
+  if (ok) {
+    if (was_failing) {
+      warn("wrote " + std::to_string(unwritten_.size()) + " check log entr" +
+           (unwritten_.size() == 1 ? "y" : "ies") + " that were waiting to " +
+           path_.filename().string());
+    }
+    unwritten_.clear();
+    return true;
+  }
+  if (!was_failing) {
+    warn(why + "; kept in memory, still sent, and written as soon as the file can be written");
+  }
+  return false;
 }
 
 bool CheckLog::file_unchanged() const {
@@ -308,14 +332,14 @@ void CheckLog::remember_file_state() {
 
 // The file changed since our last write (an editor saved an older copy, lines were removed, or
 // it was deleted). Keep everything that is in it and add what we know that it lacks.
-bool CheckLog::merge_and_rewrite() {
+bool CheckLog::merge_and_rewrite(std::string& why) {
   std::error_code ec;
   std::string content;
   ParsedLog parsed;
   if (fs::exists(path_, ec)) {
     auto read = text::read_file(path_);
     if (!read) {
-      warn("can't read " + path_.string() + " to merge it; kept in memory");
+      why = "can't read " + path_.string() + " to merge it";
       return false;
     }
     content = std::move(*read);
@@ -342,11 +366,7 @@ bool CheckLog::merge_and_rewrite() {
       ++restored;
     }
   }
-  std::string error;
-  if (!text::replace_file(path_, content, error)) {
-    warn(error + "; kept in memory");
-    return false;
-  }
+  if (!text::replace_file(path_, content, why)) return false;
   ends_with_newline_ = true;
   remember_file_state();
   warn(path_.filename().string() + " was changed outside the game; rewrote it with " +

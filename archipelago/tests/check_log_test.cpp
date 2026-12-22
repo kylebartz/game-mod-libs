@@ -326,3 +326,28 @@ TEST(log_unbound_header_and_merge) {
   CHECK(parsed.entries.size() == 3);
   CHECK(parsed.entries[0].time == "2026-12-21T17:00:00Z");  // the slot's own entry stays
 }
+
+TEST(log_keeps_failed_writes_and_retries_them) {
+  auto path = temp_file("locked.checks");
+  CheckLog log;
+  CHECK(log.open(path, kBinding) == CheckLog::OpenResult::Created);
+  log.take_warnings();
+  CHECK(log.append_check(1, "2026-12-21T18:00:00Z", "t"));
+  // the file can't be written (read-only stands in for a lock held by another program)
+  fs::permissions(path, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read);
+  bool locked = !std::ofstream(path, std::ios::app);  // root can write anyway: skip the test then
+  if (locked) {
+    CHECK(log.append_check(2, "2026-12-21T18:00:01Z", "t"));
+    CHECK(log.append_check(3, "2026-12-21T18:00:02Z", "t"));
+    CHECK(log.unwritten() == 2 && log.has_check(2) && log.has_check(3));
+    CHECK(log.take_warnings().size() == 1);  // said once, not per entry
+    CHECK(!log.retry_writes() && log.take_warnings().empty());
+  }
+  fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+  CHECK(log.retry_writes() && log.unwritten() == 0);
+  if (locked) CHECK(log.take_warnings().size() == 1);  // "wrote 2 entries that were waiting"
+  auto parsed = CheckLog::parse(read(path));
+  CHECK(parsed.entries.size() == 3 && parsed.entries[2].location == 3);
+  CHECK(log.append_check(4, "2026-12-21T18:00:03Z", "t") && log.unwritten() == 0);
+  CHECK(CheckLog::parse(read(path)).entries.size() == 4);
+}

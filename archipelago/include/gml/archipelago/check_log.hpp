@@ -102,6 +102,11 @@ class CheckLog {
   const std::filesystem::path& path() const { return path_; }
   const LogOwner& owner() const { return owner_; }
 
+  // Entries that couldn't be written yet (the file was locked, the disk full, ...). They are kept
+  // in memory, written with the next write, and retry_writes() tries again on its own.
+  size_t unwritten() const { return unwritten_.size(); }
+  bool retry_writes();  // true if nothing is left unwritten
+
   // Warnings since the last call (skipped lines, a file changed under us, failed writes).
   std::vector<std::string> take_warnings();
 
@@ -109,7 +114,7 @@ class CheckLog {
   bool remember(const LogEntry& entry);  // false if already known
   bool write(const std::vector<LogEntry>& entries);
   bool file_unchanged() const;
-  bool merge_and_rewrite();
+  bool merge_and_rewrite(std::string& why);
   void remember_file_state();
   void warn(std::string text);
 
@@ -120,6 +125,7 @@ class CheckLog {
   bool ends_with_newline_ = true;
   std::string error_;
   std::vector<LogEntry> entries_;
+  std::vector<LogEntry> unwritten_;  // remembered, not on disk yet (a write failed)
   std::set<int64_t> checks_, confirmed_;
   bool goal_ = false;
   std::vector<std::string> warnings_;

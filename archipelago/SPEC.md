@@ -333,6 +333,13 @@ goal 2026-12-21T19:30:00Z 0.3.0
   spaces are written as `%XX` (hex of the UTF-8 byte); everything else is written as is.
 - Each write appends whole lines and flushes them to disk. Each (kind, location) appears at most
   once.
+- A write that fails (another program holds the file with a share mode that denies writers or
+  an exclusive lock, the disk is full) is reported once as a warning. The entries stay in memory
+  (and checks are still sent), go out with the next write, and are retried every second until
+  the file can be written again; then a note says how many waiting entries were written. On
+  Windows the log is opened sharing read and write, so readers that share writing too (Notepad,
+  most editors) don't block it. If the game quits while the file is still locked, the entries
+  that were waiting exist only on the server (if they were sent) until the check is made again.
 - **Location:** the integration picks the folder (`Config::check_log_dir`). Slot logs are
   `slot-<seed>-<slot>.checks`, unbound logs `unbound-<save id>.checks`, merged unbound logs
   `merged-<save id>-into-<seed>-<slot>.checks`, with any character a file system might refuse

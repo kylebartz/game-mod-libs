@@ -182,6 +182,8 @@ struct Client::Impl {
   // thread then sends Sync and a Get probe. MultiServer handles a client's packets in order and
   // answers Sync with the whole list as it is after the resent LocationChecks, sent before the
   // probe's Retrieved: so once the probe comes back, the list holds every resent check's item.
+  // Check log entries a failed write left in memory are retried this often.
+  std::chrono::steady_clock::time_point next_log_retry{};
   uint64_t resend_round = 0;
   uint64_t probed_round = 0;  // the round the last probe was sent for (0: none)
   bool resync_ready = false;
@@ -460,6 +462,11 @@ struct Client::Impl {
         frame_dirty = false;
         announce_items();
         cache_session_items();
+      }
+      if (log.unwritten() && std::chrono::steady_clock::now() >= next_log_retry) {
+        next_log_retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        log.retry_writes();
+        forward_log_warnings();
       }
       if (rollback_reported && slot_connected && ap && probed_round != resend_round) {
         probed_round = resend_round;
