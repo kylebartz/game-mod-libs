@@ -1,11 +1,11 @@
 // The Archipelago client: one connection to one slot, its network on its own thread.
-// See DESIGN.md for what it promises. Every member function is thread-safe and never waits for
-// the network; the game normally calls them all from its own thread.
+// See SPEC.md for what it promises and what a game integration must do. Every member function
+// is thread-safe and never waits for the network; the game normally calls them all from its own
+// thread.
 #pragma once
 
 #include <cstdint>
 #include <filesystem>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,6 +14,7 @@
 
 #include "check_log.hpp"
 #include "items.hpp"
+#include "location_cache.hpp"
 
 namespace apc {
 
@@ -21,7 +22,7 @@ struct Config {
   std::string game;  // the apworld's game name, exactly
   // host[:port] (tries wss://, then ws://; port 38281 if none), or a ws:// or wss:// URL
   std::string server = "localhost:38281";
-  std::string slot_name;  // for a new save; a bound save connects as its own slot
+  std::string slot_name;  // for an unbound save; a bound save connects as its own slot
   std::string password;
   std::string uuid;                   // optional; reported to the server only
   std::string mod_version;            // recorded with every logged check
@@ -30,14 +31,23 @@ struct Config {
   // TLS trust: "" picks the platform's roots (the Windows store, or a CA bundle elsewhere),
   // a path to a PEM bundle, or "NONE" to skip verification (testing only).
   std::string ca_file;
+  // Where check logs live. Required. The convention is an "archipelago" folder beside the
+  // game's saves.
+  std::filesystem::path check_log_dir;
+  // Where the location cache lives; empty: check_log_dir.
+  std::filesystem::path cache_dir;
+  // An unbound save binds to the first slot it connects to only after confirm_bind() (on
+  // event::BindProposed). Off: it binds at once.
+  bool confirm_bind = true;
+  // Own-world items at pickup: when a bound save checks a location whose scouted item is for
+  // this slot, the item is offered at once (ItemBatch::Mode::Found) instead of waiting for the
+  // server. Off: every item waits for the server. See SPEC.md.
+  bool grant_own_items_at_pickup = true;
   // Prints (event::Print) for the UI. In a big multiworld most messages are about other
   // players; by default only those that involve this slot are passed on, at most
   // `prints_per_second` on average (bursts of twice that), with a note of how many were dropped.
   bool print_others_items = false;
   int prints_per_second = 5;
-  // Where the check log of a seed and slot lives. Required. The convention is
-  // <the game's save folder>/archipelago/ + CheckLog::file_name(seed, slot).
-  std::function<std::filesystem::path(const std::string& seed, int slot)> check_log_path;
 };
 
 enum class ConnectionState {
@@ -50,7 +60,7 @@ enum class ConnectionState {
 enum class CheckResult {
   Sending,       // logged and being sent
   SavedOffline,  // logged; sends on reconnect
-  Held,          // the save isn't bound yet: kept in memory until it is (see DESIGN.md)
+  SavedUnbound,  // logged in the save's own log; sends once the save is bound to a slot
   NoSave,        // no save loaded: ignored
 };
 
@@ -63,11 +73,25 @@ struct Disconnected {};
 struct Refused {
   std::vector<std::string> errors;  // InvalidSlot, InvalidPassword, ...
 };
+// The unbound save can bind to this slot: answer with confirm_bind() or decline_bind().
+struct BindProposed {
+  std::string seed;
+  int slot = 0;
+  std::string slot_name;
+  size_t unbound_checks = 0;  // checks the save made so far, which would go to this slot
+};
+// The save is now bound; store client.binding() with the next save.
 struct SaveBound {
-  SaveBinding binding;  // store it in the save
+  SaveBinding binding;
+  size_t merged_checks = 0;
 };
 struct BindingProblem {
-  enum class Kind { SeedMismatch, SlotMismatch, ServerRolledBack } kind;
+  enum class Kind {
+    SeedMismatch,      // the server hosts another multiworld
+    SlotMismatch,      // the connection is another slot
+    ServerRolledBack,  // the server's item list is shorter than, or differs from, what this
+                       // save has received: a re-hosted or regenerated room
+  } kind;
   std::string message;  // for the player
 };
 struct ItemsAvailable {
@@ -76,9 +100,14 @@ struct ItemsAvailable {
 struct ChecksConfirmed {
   std::vector<int64_t> locations;
 };
+// The server's entries for items granted at pickup arrived and were applied without granting
+// them again: no notification for them. Store client.binding() with the next save.
+struct PickupsConfirmed {
+  std::vector<Item> items;
+};
 struct Print {
   std::string text;
-  std::string type;  // PrintJSON type (ItemSend, Chat, ...), empty for plain prints
+  std::string type;  // PrintJSON type (ItemSend, Chat, ...), empty for the library's own notes
 };
 struct DeathLink {
   std::string source, cause;
@@ -90,14 +119,21 @@ struct Log {
 };
 }  // namespace event
 
-using Event = std::variant<event::Connected, event::Disconnected, event::Refused, event::SaveBound,
-                           event::BindingProblem, event::ItemsAvailable, event::ChecksConfirmed,
+using Event = std::variant<event::Connected, event::Disconnected, event::Refused,
+                           event::BindProposed, event::SaveBound, event::BindingProblem,
+                           event::ItemsAvailable, event::ChecksConfirmed, event::PickupsConfirmed,
                            event::Print, event::DeathLink, event::Log>;
 
 struct CheckInfo {
   int64_t location = 0;
   std::string time;
   bool confirmed = false;  // the server has it; otherwise pending
+};
+
+struct HeldItem {
+  Item item;  // index, item, location and finding player
+  HoldKind kind = HoldKind::Temporary;
+  std::string reason;
 };
 
 class Client {
@@ -114,37 +150,44 @@ class Client {
   void disconnect();
   ConnectionState state() const;
 
-  // The save the player is in. An unbound binding is a new save; it is bound at the next
-  // connection (event::SaveBound). Opens the save's check log.
+  // The save the player is in. A new save starts as SaveBinding::create(): unbound, with its own
+  // check log, until it binds to the first slot it connects to.
   void load_save(const SaveBinding& binding);
   void unload_save();  // back at the main menu
+  // What to store in the save, written in the same save write as the items' effects.
   SaveBinding binding() const;
+  void confirm_bind();
+  void decline_bind();  // stays unbound; proposed again on the next connection
 
   std::vector<Event> poll();
 
-  // Up to `max` of the items the loaded save still has to apply, in order; all CatchUp or all
-  // Live. Take a budget's worth per tick and continue next tick.
-  ItemBatch pending_items(size_t max = SIZE_MAX) const;
-  // The game applied the first `count` of the pending items, effects included. Advances the
-  // binding's applied_count, which the game stores with its next save (never one per item).
-  // False if fewer than `count` are pending.
-  bool mark_applied(size_t count);
-  // The slot's whole item list as known this session (empty if the loaded save doesn't match
-  // it), e.g. for a "re-apply unique items" action.
+  // Up to `max` items to apply: own-world finds first (Found), then held ones due for a retry,
+  // then new ones in order. Take a budget's worth per tick and continue next tick; report each
+  // item before the next call.
+  ItemBatch pending_items(size_t max = SIZE_MAX);
+  size_t pending_count() const;
+  // The game applied entry `index` (the next new one, or a held one).
+  bool mark_applied(int64_t index);
+  // The game can't apply entry `index` now. It is held with a reason and later items keep
+  // flowing; it is offered again after retry_held() and in the next session.
+  bool mark_held(int64_t index, HoldKind kind, std::string reason);
+  void retry_held();  // at a safe point the game chooses
+  // The game granted a Found item (index -1) from location `location`.
+  bool mark_found(int64_t location);
+  std::vector<HeldItem> held_items() const;
+  // Whether the loaded save has received entry `index` (applied, not held).
+  bool received(int64_t index) const;
+  // The slot's whole item list as known this session (empty if the loaded save doesn't match).
   std::vector<Item> received_items() const;
-  // An item the game can't apply as is (an inventory cap, say). Reported as an event::Log, so
-  // it is never silent. The game still decides: leave it pending and retry, or convert it into
-  // something else and mark it applied.
-  void report_overflow(const Item& item, const std::string& what);
-  // What the server placed at one of the slot's locations, from the one LocationScouts sent at
-  // connect. Here `player` is the slot receiving it.
-  std::optional<Item> scouted(int64_t location) const;
+
+  // What one of this slot's locations holds, from the scout at connect (cached on disk, so it
+  // works offline once the slot has connected).
+  std::optional<LocationContents> lookup(int64_t location) const;
 
   CheckResult check(int64_t location);
   void goal();
-  bool collected(int64_t location) const;  // logged, or checked on the server
-  // The slot's locations not collected yet (known once connected).
-  std::vector<int64_t> missing_locations() const;
+  bool collected(int64_t location) const;          // logged, or checked on the server
+  std::vector<int64_t> missing_locations() const;  // known once connected
   std::vector<CheckInfo> checks() const;
   size_t pending_check_count() const;
 

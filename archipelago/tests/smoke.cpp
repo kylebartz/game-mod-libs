@@ -1,33 +1,36 @@
 // A stand-in for a game, driven by smoke-test.sh against a real Archipelago server: loads a
-// "save" (a file holding the binding), connects, applies items, makes checks, and saves again.
+// "save" (a file holding the binding; a new save if it doesn't exist), connects, applies items,
+// makes checks, and saves again.
 //
 //   apc-smoke --server <url> --game <game> --slot <name> --dir <check log dir> --save <file>
-//             [--apply <n>|all] [--check <id>|first-missing] [--goal] [--wait <seconds>]
-//             [--until-confirmed] [--budget <n>]
+//             [--apply <n>|all] [--hold <n>] [--check <id>|first-missing] [--goal]
+//             [--bind confirm|decline|auto] [--no-pickup-grants] [--lookup]
+//             [--wait <seconds>] [--until-confirmed] [--budget <n>]
 //
+// --hold n: the first n new items can't be applied (held, temporary); they come back next
+// session. --lookup: prints what the missing locations hold (works offline from the cache).
 // Prints one line per event and a summary; the script greps them.
 #include <apc/client.hpp>
 
 #include <algorithm>
-#include <filesystem>
-#include <type_traits>
-#include <variant>
-
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <variant>
 
 namespace {
 
 struct Args {
-  std::string server, game, slot, dir, save, apply = "0", check;
-  bool goal = false, until_confirmed = false;
+  std::string server, game, slot, dir, save, apply = "0", check, bind = "confirm";
+  bool goal = false, until_confirmed = false, pickup_grants = true, lookup = false;
   double wait = 5;
-  size_t budget = 100;
+  size_t budget = 100, hold = 0;
 };
 
 [[noreturn]] void usage() {
@@ -55,10 +58,18 @@ Args parse(int argc, char** argv) {
       a.save = value();
     else if (k == "--apply")
       a.apply = value();
+    else if (k == "--hold")
+      a.hold = std::stoul(value());
     else if (k == "--check")
       a.check = value();
     else if (k == "--goal")
       a.goal = true;
+    else if (k == "--bind")
+      a.bind = value();
+    else if (k == "--no-pickup-grants")
+      a.pickup_grants = false;
+    else if (k == "--lookup")
+      a.lookup = true;
     else if (k == "--wait")
       a.wait = std::stod(value());
     else if (k == "--until-confirmed")
@@ -78,19 +89,34 @@ std::string join(const std::vector<int64_t>& ids) {
   return out;
 }
 
+const char* mode_name(apc::ItemBatch::Mode mode) {
+  switch (mode) {
+    case apc::ItemBatch::Mode::CatchUp:
+      return "catch-up";
+    case apc::ItemBatch::Mode::Live:
+      return "live";
+    case apc::ItemBatch::Mode::Retry:
+      return "retry";
+    case apc::ItemBatch::Mode::Found:
+      return "found";
+  }
+  return "?";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   Args args = parse(argc, argv);
   std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-  apc::SaveBinding binding;
+  std::optional<apc::SaveBinding> loaded;
   if (std::ifstream in(args.save); in) {
     std::string line;
     std::getline(in, line);
-    if (auto b = apc::SaveBinding::decode(line)) binding = *b;
+    loaded = apc::SaveBinding::decode(line);
   }
-  std::printf("save: %s\n", binding.bound() ? binding.encode().c_str() : "new");
+  apc::SaveBinding binding = loaded ? *loaded : apc::SaveBinding::create();
+  std::printf("save: %s%s\n", loaded ? "" : "new ", binding.encode().c_str());
 
   apc::Config cfg;
   cfg.game = args.game;
@@ -98,15 +124,15 @@ int main(int argc, char** argv) {
   cfg.slot_name = args.slot;
   cfg.mod_version = "smoke-1";
   cfg.print_others_items = true;
-  cfg.check_log_path = [dir = args.dir](const std::string& seed, int slot) {
-    return std::filesystem::path(dir) / apc::CheckLog::file_name(seed, slot);
-  };
+  cfg.check_log_dir = args.dir;
+  cfg.confirm_bind = args.bind != "auto";
+  cfg.grant_own_items_at_pickup = args.pickup_grants;
   apc::Client client(cfg);
   client.load_save(binding);
 
   bool connected = false, checked = false, confirmed_ours = false;
   int64_t our_check = -1;
-  size_t applied = 0;
+  size_t applied = 0, held = 0;
   size_t apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
   auto start = std::chrono::steady_clock::now();
   auto deadline = start + std::chrono::milliseconds(static_cast<int>(args.wait * 1000));
@@ -115,14 +141,15 @@ int main(int argc, char** argv) {
     if (checked || args.check.empty()) return;
     if (args.check == "first-missing") {
       auto missing = client.missing_locations();
-      if (missing.empty()) return;
+      if (missing.empty() || !client.lookup(missing.front())) return;  // wait for the scout
       our_check = missing.front();
     } else {
       our_check = std::stoll(args.check);
     }
     checked = true;
     auto r = client.check(our_check);
-    const char* names[] = {"sending", "saved offline, sends on reconnect", "held", "no save"};
+    const char* names[] = {"sending", "saved offline, sends on reconnect",
+                           "saved unbound, sends once bound", "no save"};
     std::printf("check %lld: %s\n", static_cast<long long>(our_check), names[static_cast<int>(r)]);
     if (args.goal) client.goal();
   };
@@ -139,8 +166,14 @@ int main(int argc, char** argv) {
               std::printf("event: disconnected\n");
             } else if constexpr (std::is_same_v<T, apc::event::Refused>) {
               std::printf("event: refused\n");
+            } else if constexpr (std::is_same_v<T, apc::event::BindProposed>) {
+              std::printf("event: bind proposed slot %d (%s), %zu checks\n", e.slot,
+                          e.slot_name.c_str(), e.unbound_checks);
+              if (args.bind == "confirm") client.confirm_bind();
+              if (args.bind == "decline") client.decline_bind();
             } else if constexpr (std::is_same_v<T, apc::event::SaveBound>) {
-              std::printf("event: save bound: %s\n", e.binding.encode().c_str());
+              std::printf("event: save bound, %zu checks merged: %s\n", e.merged_checks,
+                          e.binding.encode().c_str());
             } else if constexpr (std::is_same_v<T, apc::event::BindingProblem>) {
               std::printf("event: binding problem %d: %s\n", static_cast<int>(e.kind),
                           e.message.c_str());
@@ -149,6 +182,12 @@ int main(int argc, char** argv) {
             } else if constexpr (std::is_same_v<T, apc::event::ChecksConfirmed>) {
               std::printf("event: checks confirmed %s\n", join(e.locations).c_str());
               for (auto id : e.locations) confirmed_ours = confirmed_ours || id == our_check;
+            } else if constexpr (std::is_same_v<T, apc::event::PickupsConfirmed>) {
+              for (const auto& i : e.items) {
+                std::printf("event: pickup confirmed: entry %lld item %lld location %lld\n",
+                            static_cast<long long>(i.index), static_cast<long long>(i.item),
+                            static_cast<long long>(i.location));
+              }
             } else if constexpr (std::is_same_v<T, apc::event::Print>) {
               std::printf("print [%s]: %s\n", e.type.c_str(), e.text.c_str());
             } else if constexpr (std::is_same_v<T, apc::event::DeathLink>) {
@@ -159,43 +198,70 @@ int main(int argc, char** argv) {
           },
           ev);
     }
+    // a check first, then the tick's items: an own-world item found now is granted now
+    bool late = std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500);
+    if (client.binding().bound() ? connected || late
+                                 : late && (!connected || args.bind != "confirm")) {
+      do_check();  // bound (once connected, if it will), or offline, or staying unbound
+    }
     // one budgeted batch per "tick"
     if (applied < apply_limit) {
       auto batch = client.pending_items(std::min(args.budget, apply_limit - applied));
       if (!batch.items.empty()) {
-        bool catch_up = batch.mode == apc::ItemBatch::Mode::CatchUp;
-        std::printf("apply %s: %zu items from entry %lld:", catch_up ? "catch-up" : "live",
+        std::printf("apply %s: %zu items from entry %lld:", mode_name(batch.mode),
                     batch.items.size(), static_cast<long long>(batch.items.front().index));
         for (auto [id, n] : apc::count_by_item(batch.items)) {
           std::printf(" %lldx%lld", static_cast<long long>(n), static_cast<long long>(id));
         }
         std::printf("\n");
-        client.mark_applied(batch.items.size());
-        applied += batch.items.size();
+        for (const auto& item : batch.items) {
+          if (batch.mode == apc::ItemBatch::Mode::Found) {
+            client.mark_found(item.location);
+          } else if (batch.mode != apc::ItemBatch::Mode::Retry && held < args.hold) {
+            ++held;
+            client.mark_held(item.index, apc::HoldKind::Temporary, "smoke: inventory full");
+            std::printf("held entry %lld\n", static_cast<long long>(item.index));
+            continue;
+          } else {
+            client.mark_applied(item.index);
+          }
+          ++applied;
+        }
       }
-    }
-    if (connected) do_check();
-    if (!connected && client.binding().bound() && !args.check.empty() &&
-        args.check != "first-missing" &&
-        std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500)) {
-      do_check();  // offline
     }
     if (args.until_confirmed && confirmed_ours) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
   }
 
   auto b = client.binding();
-  if (b.bound()) std::ofstream(args.save) << b.encode() << "\n";
+  std::ofstream(args.save) << b.encode() << "\n";  // the game's save write
   std::printf("state: %s\n",
               client.state() == apc::ConnectionState::Connected ? "connected" : "not connected");
+  std::printf("bound: %s\n", b.bound() ? "yes" : "no");
   std::printf("applied_count: %lld\n", static_cast<long long>(b.applied_count));
-  auto pending = client.pending_items();
-  std::printf("pending items: %zu\n", pending.items.size() + pending.remaining);
+  std::printf("pickups: %zu\n", b.pickups.size());
+  for (const auto& h : client.held_items()) {
+    std::printf("held item: entry %lld item %lld: %s\n", static_cast<long long>(h.item.index),
+                static_cast<long long>(h.item.item), h.reason.c_str());
+  }
+  std::printf("pending items: %zu\n", client.pending_count());
   for (const auto& c : client.checks()) {
     std::printf("logged check %lld: %s\n", static_cast<long long>(c.location),
                 c.confirmed ? "confirmed" : "pending");
   }
   std::printf("pending checks: %zu\n", client.pending_check_count());
-  std::printf("missing: %s\n", join(client.missing_locations()).c_str());
+  auto missing = client.missing_locations();
+  std::printf("missing: %s\n", join(missing).c_str());
+  if (args.lookup) {
+    for (auto id : missing) {
+      if (auto c = client.lookup(id)) {
+        std::printf("lookup %lld: %s for %s (%s), flags %u\n", static_cast<long long>(id),
+                    c->item_name.c_str(), c->player_name.c_str(),
+                    c->own_world ? "own world" : "another world", c->flags);
+      } else {
+        std::printf("lookup %lld: unknown\n", static_cast<long long>(id));
+      }
+    }
+  }
   return 0;
 }

@@ -6,17 +6,18 @@
 #include <sstream>
 #include <thread>
 
+#include "../src/text.hpp"
 #include "check.hpp"
 
 namespace fs = std::filesystem;
 using apc::CheckLog;
-using apc::LogBinding;
 using apc::LogEntry;
+using apc::LogOwner;
 using apc::ParsedLog;
 
 namespace {
 
-const LogBinding kBinding{"38274619283746", 2, "Player"};
+const LogOwner kBinding{"38274619283746", 2, "Player", {}};
 const char kHeader[] = "archipelago-checks 1\nseed 38274619283746 slot 2 name Player\n";
 
 fs::path temp_file(const char* name) {
@@ -120,8 +121,7 @@ TEST(log_version_header) {
   CHECK(CheckLog::parse("archipelago-checks 1\n").status == ParsedLog::Status::Unreadable);
   auto ok = CheckLog::parse(kHeader);
   CHECK(ok.status == ParsedLog::Status::Ok && ok.version == 1);
-  CHECK(ok.binding.seed == "38274619283746" && ok.binding.slot == 2 &&
-        ok.binding.slot_name == "Player");
+  CHECK(ok.owner.seed == "38274619283746" && ok.owner.slot == 2 && ok.owner.slot_name == "Player");
 }
 
 TEST(log_newer_version_is_never_written) {
@@ -143,7 +143,7 @@ TEST(log_accepts_bom_and_crlf) {
       "archipelago-checks 1\r\nseed 38274619283746 slot 2 name Player\r\n"
       "check 5900012 2026-12-21T18:04:11Z 0.3.0\r\n");
   CHECK(parsed.status == ParsedLog::Status::Ok);
-  CHECK(parsed.binding.slot_name == "Player");
+  CHECK(parsed.owner.slot_name == "Player");
   CHECK(parsed.entries.size() == 1 && parsed.entries[0].mod_version == "0.3.0");
   CHECK(parsed.warnings.empty());
 }
@@ -193,17 +193,19 @@ TEST(log_for_another_slot_is_unreadable) {
 }
 
 TEST(log_escapes_names_and_seeds) {
-  LogBinding b{"seed with space", 3, "Name 100% \"odd\" Ä"};
+  LogOwner b{"seed with space", 3, "Name 100% \"odd\" Ä", {}};
   std::string header = CheckLog::format_header(b);
   CHECK(header ==
         "archipelago-checks 1\nseed seed%20with%20space slot 3 name Name 100%25 "
         "\"odd\" \xC3\x84\n");
   auto parsed = CheckLog::parse(header);
-  CHECK(parsed.binding.seed == b.seed && parsed.binding.slot_name == b.slot_name);
-  LogBinding edge{"1", 1, " spaced "};
-  CHECK(CheckLog::parse(CheckLog::format_header(edge)).binding.slot_name == " spaced ");
-  CHECK(CheckLog::file_name("38274619283746", 2) == "checks-38274619283746-2.txt");
-  CHECK(CheckLog::file_name("a/b:c", 1) == "checks-a%2Fb%3Ac-1.txt");
+  CHECK(parsed.owner.seed == b.seed && parsed.owner.slot_name == b.slot_name);
+  LogOwner edge{"1", 1, " spaced ", {}};
+  CHECK(CheckLog::parse(CheckLog::format_header(edge)).owner.slot_name == " spaced ");
+  CHECK(CheckLog::slot_file_name("38274619283746", 2) == "slot-38274619283746-2.checks");
+  CHECK(CheckLog::slot_file_name("a/b:c", 1) == "slot-a%2Fb%3Ac-1.checks");
+  CHECK(CheckLog::unbound_file_name("0123abcd") == "unbound-0123abcd.checks");
+  CHECK(CheckLog::merged_file_name("0123abcd", "99", 2) == "merged-0123abcd-into-99-2.checks");
 }
 
 TEST(log_restores_checks_when_overwritten_by_an_older_copy) {
@@ -270,6 +272,57 @@ TEST(log_stops_writing_when_changed_to_unreadable) {
 }
 
 TEST(log_now_utc_is_parseable) {
-  auto line = std::string(kHeader) + "goal " + CheckLog::now_utc() + " 1\n";
+  auto line = std::string(kHeader) + "goal " + apc::text::now_utc() + " 1\n";
   CHECK(CheckLog::parse(line).entries.size() == 1);
+}
+
+TEST(log_records_confirmations_once) {
+  auto path = temp_file("slot.checks");
+  {
+    CheckLog log;
+    log.open(path, kBinding);
+    log.append_check(1, "2026-12-21T18:00:01Z", "0.3.0");
+    log.append_check(2, "2026-12-21T18:00:02Z", "0.3.0");
+    std::vector<int64_t> server{1, 2, 99};  // 99: not ours (a co-op check), not recorded
+    CHECK(log.append_confirmed(server, "2026-12-21T18:00:05Z") == 2);
+    CHECK(log.append_confirmed(server, "2026-12-21T18:00:06Z") == 0);
+  }
+  CHECK(read(path) == std::string(kHeader) +
+                          "check 1 2026-12-21T18:00:01Z 0.3.0\n"
+                          "check 2 2026-12-21T18:00:02Z 0.3.0\n"
+                          "confirmed 1 2026-12-21T18:00:05Z\n"
+                          "confirmed 2 2026-12-21T18:00:05Z\n");
+  CheckLog again;
+  again.open(path, kBinding);
+  CHECK(again.confirmed(1) && again.confirmed(2) && !again.confirmed(99));
+  CHECK(again.checks() == (std::vector<int64_t>{1, 2}));
+}
+
+TEST(log_unbound_header_and_merge) {
+  auto dir = temp_file("x").parent_path();
+  LogOwner save{{}, -1, {}, "0123abcd"};
+  CheckLog unbound;
+  CHECK(unbound.open(dir / CheckLog::unbound_file_name("0123abcd"), save) ==
+        CheckLog::OpenResult::Created);
+  unbound.append_check(5, "2026-12-21T18:00:01Z", "0.3.0");
+  unbound.append_check(6, "2026-12-21T18:00:02Z", "0.3.0");
+  unbound.append_goal("2026-12-21T18:00:03Z", "0.3.0");
+  CHECK(read(unbound.path()) ==
+        "archipelago-checks 1\nsave 0123abcd\n"
+        "check 5 2026-12-21T18:00:01Z 0.3.0\ncheck 6 2026-12-21T18:00:02Z 0.3.0\n"
+        "goal 2026-12-21T18:00:03Z 0.3.0\n");
+  // the same file is not another save's, nor a slot's
+  CheckLog other;
+  CHECK(other.open(unbound.path(), LogOwner{{}, -1, {}, "ffff"}) ==
+        CheckLog::OpenResult::Unreadable);
+  CHECK(other.open(unbound.path(), kBinding) == CheckLog::OpenResult::Unreadable);
+
+  CheckLog slot;
+  slot.open(dir / "slot.checks", kBinding);
+  slot.append_check(6, "2026-12-21T17:00:00Z", "0.2.0");  // already in the slot's log
+  CHECK(slot.merge_from(unbound) == 2);                   // 5 and the goal
+  CHECK(slot.checks() == (std::vector<int64_t>{6, 5}) && slot.has_goal());
+  auto parsed = CheckLog::parse(read(slot.path()));
+  CHECK(parsed.entries.size() == 3);
+  CHECK(parsed.entries[0].time == "2026-12-21T17:00:00Z");  // the slot's own entry stays
 }

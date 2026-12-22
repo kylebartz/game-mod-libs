@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test against a real Archipelago server on localhost: generates a one-player APQuest
-# seed, serves it, and runs apc-smoke (a stand-in for a game) through a new save, a reconnect,
-# an offline check, a server restart, an older save and a save from another seed.
+# seed, serves it, and runs apc-smoke (a stand-in for a game) through: a new save that binds when
+# connected, a held item retried next session, a declined bind, a new save played offline and
+# bound later, offline checks with own-world grants at pickup, a server restart, an older save,
+# a save from another seed, and the room re-hosted without its save.
 #
 #   smoke-test.sh [path to apc-smoke]
 #
@@ -47,7 +49,6 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-
 failures=0
 expect() {  # expect <log> <grep -E pattern> <what>
   if grep -Eq -- "$2" "$1"; then
@@ -57,23 +58,52 @@ expect() {  # expect <log> <grep -E pattern> <what>
     failures=$((failures + 1))
   fi
 }
+expect_not() {  # expect_not <log> <grep -E pattern> <what>
+  if grep -Eq -- "$2" "$1"; then
+    echo "  FAILED: $3 (a line matches '$2')"
+    failures=$((failures + 1))
+  else
+    echo "  ok: $3"
+  fi
+}
+exists() {  # exists <glob>
+  local f
+  for f in $1; do [[ -e $f ]] && return 0; done
+  return 1
+}
+expect_file() {  # expect_file <glob> <what>
+  if exists "$1"; then
+    echo "  ok: $2"
+  else
+    echo "  FAILED: $2 (no file $1)"
+    failures=$((failures + 1))
+  fi
+}
+expect_no_file() {  # expect_no_file <glob> <what>
+  if exists "$1"; then
+    echo "  FAILED: $2 (found $1)"
+    failures=$((failures + 1))
+  else
+    echo "  ok: $2"
+  fi
+}
 
 # Two copies of one item in the starting inventory: identical entries, never deduplicated.
-cat >"$work/players/player.yaml" <<'EOF'
+cat >"$work/players/player.yaml" <<'YAML'
 name: Player
 game: APQuest
 APQuest:
   start_inventory:
     Health Upgrade: 2
-EOF
+YAML
 echo "== generating"
 (cd "$work" && ap Generate --player_files_path players --outputpath out --seed 1 </dev/null \
   >generate.log 2>&1) || { cat "$work/generate.log"; exit 1; }
 multidata=$(ls "$work"/out/AP_*.zip)
 
-start_server() {
+start_server() {  # start_server <name> <multidata>; the server keeps its .apsave beside it
   mkfifo "$work/stdin.$1"
-  ap Server "$multidata" --host 127.0.0.1 --port "$port" <"$work/stdin.$1" >"$work/server.$1.log" 2>&1 &
+  ap Server "$2" --host 127.0.0.1 --port "$port" <"$work/stdin.$1" >"$work/server.$1.log" 2>&1 &
   server_pid=$!
   exec 3>"$work/stdin.$1"  # keep its stdin open
   for _ in $(seq 100); do
@@ -99,60 +129,123 @@ run() {  # run <name> args...
     --dir "$work/saves/archipelago" "$@" >"$work/$name.log" 2>&1 || true
   sed 's/^/  | /' "$work/$name.log"
 }
+save_id() { sed -nE 's/^apc-save 1 id ([0-9a-f]+) .*/\1/p' "$1"; }
 
-start_server 1
+logs=$work/saves/archipelago
+start_server 1 "$multidata"
 save=$work/saves/save1.txt
 
-run "new save" --save "$save" --apply 1 --check first-missing --wait 4
+run "new save" --save "$save" --apply all --hold 1 --check first-missing --lookup --wait 4
 log=$work/"new save".log
 expect "$log" "extensions: permessage-deflate" "permessage-deflate negotiated"
-expect "$log" "event: save bound: apc-binding 1 applied 0 slot 1" "the new save was bound"
-expect "$log" "apply catch-up: 1 items from entry 0" "applied one catch-up item"
+expect "$log" "event: bind proposed slot 1 \(Player\), 0 checks" "binding was proposed"
+expect "$log" "event: save bound, 0 checks merged: apc-save 1 id [0-9a-f]+ applied 0 " \
+  "the new save was bound once confirmed"
+expect "$log" "apply catch-up: 2 items from entry 0: 2x" "the two identical start items came"
+expect "$log" "^held entry 0$" "the first was held"
 expect "$log" "check [0-9]+: sending" "the check was sent"
-expect "$log" "event: checks confirmed" "the server confirmed it"
-expect "$log" "^applied_count: 1$" "applied_count is 1"
-expect "$log" "^pending items: 2$" "the second start item and the check's item wait"
+expect "$log" "apply found: 1 items from entry -1" "its own-world item was granted at pickup"
+expect "$log" "event: pickup confirmed: entry 2 " "the server's entry for it was absorbed"
+expect_not "$log" "apply (live|catch-up): 1 items from entry 2" "and not granted again"
+expect "$log" "event: checks confirmed" "the server confirmed the check"
+expect "$log" "^applied_count: 3$" "applied_count is 3"
+expect "$log" "^pickups: 0$" "no pickup waits for the server"
+expect "$log" "^held item: entry 0 item [0-9]+: smoke: inventory full$" "the held item is listed"
+expect "$log" "^pending items: 0$" "the held item isn't offered again this session"
+expect "$log" "^lookup [0-9]+: .+ for Player \(own world\)" "lookup names what a location holds"
+expect_file "$logs/slot-*-1.checks" "the slot's check log exists"
+expect_file "$logs/locations-*-1.txt" "the scout was cached"
+expect_file "$logs/items-*-1.txt" "the item list was cached"
 first_check=$(sed -nE 's/^check ([0-9]+): .*/\1/p' "$log")
 cp "$save" "$work/saves/older.txt"
 
 run "reconnect" --save "$save" --apply all --wait 3
 log=$work/reconnect.log
-expect "$log" "apply catch-up: 2 items from entry 1" "replayed from applied_count, not from 0"
-expect "$log" "logged check $first_check: confirmed" "the logged check was resent and is confirmed"
+expect "$log" "apply retry: 1 items from entry 0" "the held item was retried next session"
+expect "$log" "logged check $first_check: confirmed" "the logged check is confirmed"
+expect_not "$log" "^held item:" "nothing is held"
 expect "$log" "^applied_count: 3$" "applied_count is 3"
-offline_check=$(sed -nE 's/^missing: ([0-9]+).*/\1/p' "$log")
+read -r offline_check unbound_check declined_check _ < <(sed -nE 's/^missing: //p' "$log")
+
+save2=$work/saves/save2.txt
+run "declined" --save "$save2" --bind decline --check "$declined_check" --apply all --wait 3
+log=$work/declined.log
+expect "$log" "event: bind proposed" "binding was proposed"
+expect "$log" "check $declined_check: saved unbound" "the check went to the save's own log"
+expect "$log" "^bound: no$" "declined: the save stays unbound"
+expect "$log" "^applied_count: 0$" "and gets no items"
+expect "$log" "^pending items: 0$" "none pending"
+expect_file "$logs/unbound-$(save_id "$save2").checks" "its own log exists"
 
 stop_server
-run "offline" --save "$save" --check "$offline_check" --wait 2
+save3=$work/saves/save3.txt
+run "new game offline" --save "$save3" --check "$unbound_check" --apply all --wait 2
+log=$work/"new game offline".log
+expect "$log" "check $unbound_check: saved unbound" "an offline new game keeps its checks"
+expect "$log" "^applied_count: 0$" "no items before it is bound"
+expect_file "$logs/unbound-$(save_id "$save3").checks" "in its own log"
+
+run "offline" --save "$save" --check "$offline_check" --apply all --lookup --wait 2
 log=$work/offline.log
 expect "$log" "check $offline_check: saved offline, sends on reconnect" "an offline check is saved"
-expect "$log" "logged check $offline_check: pending" "it is pending"
-expect "$log" "^applied_count: 3$" "no offline item grants"
+expect "$log" "apply found: 1 items from entry -1" "its own-world item is granted offline"
+expect "$log" "^pickups: 1$" "the grant is recorded in the save"
+expect "$log" "^applied_count: 3$" "the server's list hasn't moved"
+expect "$log" "logged check $offline_check: pending" "the check is pending"
+expect "$log" "^lookup [0-9]+: .+ \(own world\)" "lookup works offline"
 echo "  check log:"
-sed 's/^/  > /' "$work"/saves/archipelago/checks-*.txt
+sed 's/^/  > /' "$logs"/slot-*.checks
 
-start_server 2  # from its .apsave
+start_server 2 "$multidata"  # from its .apsave
 run "after restart" --save "$save" --apply all --wait 4
 log=$work/"after restart".log
 expect "$log" "event: checks confirmed .*$offline_check" "the offline check was sent on connect"
-expect "$log" "apply live: 1 items from entry 3" "its item arrived live"
+expect "$log" "event: pickup confirmed: entry 3 item [0-9]+ location $offline_check" \
+  "the server's entry matched the pickup grant"
+expect_not "$log" "apply (live|catch-up)" "nothing was granted twice"
+expect "$log" "^pickups: 0$" "the pickup record is cleared"
 expect "$log" "^pending checks: 0$" "nothing pending"
 expect "$log" "^applied_count: 4$" "applied_count is 4"
 
+run "bound later" --save "$save3" --apply all --wait 4
+log=$work/"bound later".log
+expect "$log" "event: bind proposed slot 1 \(Player\), 1 checks" "the offline save was proposed"
+expect "$log" "event: save bound, 1 checks merged" "and bound, its check merged"
+expect "$log" "logged check $unbound_check: confirmed" "its check was sent and confirmed"
+expect "$log" "^applied_count: 5$" "it got every item, including its check's"
+expect_file "$logs/merged-$(save_id "$save3")-into-*-1.checks" "the merged log was kept, renamed"
+expect_no_file "$logs/unbound-$(save_id "$save3").checks" "no unbound log remains for it"
+expect_file "$logs/unbound-$(save_id "$save2").checks" "the declined save's log is untouched"
+
 run "older save" --save "$work/saves/older.txt" --apply all --wait 3
 log=$work/"older save".log
-expect "$log" "apply catch-up: 3 items from entry 1" "an older save gets the later items again"
-expect "$log" "^applied_count: 4$" "and ends where the newer one did"
+expect "$log" "apply found: 2 items" "own-world items of logged checks are granted at load"
+expect "$log" "apply retry: 1 items from entry 0" "its held item is retried"
+expect "$log" "event: pickup confirmed: entry 3 " "the server's entries match the grants"
+expect "$log" "event: pickup confirmed: entry 4 " "both of them"
+expect "$log" "^applied_count: 5$" "it ends where the slot is"
 expect "$log" "logged check $offline_check: confirmed" "checks are the slot's, not the save's"
 
-echo "apc-binding 1 applied 0 slot 1 seed 999999 name Player" >"$work/saves/other.txt"
+sed -E 's/ seed [^ ]+ / seed 999999 /' "$save" >"$work/saves/other.txt"
 run "other seed" --save "$work/saves/other.txt" --apply all --wait 2
 log=$work/"other seed".log
 expect "$log" "event: binding problem 0" "a save from another seed is refused"
-expect "$log" "^applied_count: 0$" "and gets nothing"
+expect "$log" "^applied_count: 4$" "and gets nothing"
 expect "$log" "^pending items: 0$" "nothing pending for it"
-
 stop_server
+
+mkdir "$work/rehost"
+cp "$multidata" "$work/rehost/"
+start_server 3 "$work/rehost/$(basename "$multidata")"  # the same seed, without its save
+run "re-hosted" --save "$save" --apply all --wait 4
+log=$work/re-hosted.log
+expect "$log" "event: binding problem 2" "a server that lost its items is reported"
+# Resending the log gives the server its checks back, but it hands out their items in its own
+# order: the fingerprint sees a different list, and the save takes nothing from it.
+expect_not "$log" "apply (catch-up|live|retry)" "no server item is given to the save"
+expect "$log" "^applied_count: 4$" "applied_count stays 4"
+stop_server
+
 if ((failures)); then
   echo "FAILED: $failures expectation(s)"
   exit 1

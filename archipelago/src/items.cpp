@@ -1,61 +1,159 @@
 #include "apc/items.hpp"
 
-#include <charconv>
+#include <algorithm>
+#include <random>
 #include <unordered_map>
 
+#include "text.hpp"
+
 namespace apc {
-namespace {
 
-std::string_view next_word(std::string_view& s) {
-  while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
-  size_t end = s.find(' ');
-  auto word = s.substr(0, end);
-  s.remove_prefix(end == std::string_view::npos ? s.size() : end);
-  return word;
-}
+// ---------------------------------------------------------------- SaveBinding
 
-template <typename T>
-bool parse_int(std::string_view s, T& out) {
-  auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
-  return ec == std::errc() && ptr == s.data() + s.size();
-}
-
-}  // namespace
-
-// The seed never holds spaces (AP generates digits); the name is the rest of the line.
-std::string SaveBinding::encode() const {
-  return "apc-binding 1 applied " + std::to_string(applied_count) + " slot " +
-         std::to_string(slot) + " seed " + (seed.empty() ? "-" : seed) + " name " + slot_name;
-}
-
-std::optional<SaveBinding> SaveBinding::decode(std::string_view text) {
-  SaveBinding b;
-  if (next_word(text) != "apc-binding" || next_word(text) != "1") return std::nullopt;
-  if (next_word(text) != "applied" || !parse_int(next_word(text), b.applied_count)) {
-    return std::nullopt;
+bool SaveBinding::received(int64_t index) const {
+  if (index < 0 || index >= applied_count) return false;
+  for (const auto& h : held) {
+    if (h.index == index) return false;
   }
-  if (next_word(text) != "slot" || !parse_int(next_word(text), b.slot)) return std::nullopt;
-  if (next_word(text) != "seed") return std::nullopt;
-  b.seed = next_word(text);
-  if (b.seed == "-") b.seed.clear();
-  if (next_word(text) != "name") return std::nullopt;
-  if (!text.empty()) text.remove_prefix(1);  // the one space after "name"
-  b.slot_name = text;
-  if (b.applied_count < 0) return std::nullopt;
+  return true;
+}
+
+bool SaveBinding::picked_up(int64_t location) const {
+  for (const auto& p : pickups) {
+    if (p.location == location) return true;
+  }
+  return false;
+}
+
+SaveBinding SaveBinding::create() {
+  std::random_device rd;
+  SaveBinding b;
+  for (int i = 0; i < 16; ++i) b.save_id += "0123456789abcdef"[rd() % 16];
   return b;
 }
+
+// Words, except the name, which is the rest of the line. Seeds are digits in practice; any
+// seed is %XX-escaped anyway, and "-" stands for none.
+std::string SaveBinding::encode() const {
+  char fp[17];
+  std::snprintf(fp, sizeof fp, "%016llx", static_cast<unsigned long long>(fingerprint));
+  std::string out = "apc-save 1 id " + text::encode(save_id.empty() ? "-" : save_id) + " applied " +
+                    std::to_string(applied_count) + " fp " + fp + " slot " + std::to_string(slot) +
+                    " seed " + (seed.empty() ? "-" : text::encode(seed)) + " held " +
+                    std::to_string(held.size());
+  for (const auto& h : held) {
+    out += " " + std::to_string(h.index) + (h.kind == HoldKind::Temporary ? ":t:" : ":u:") +
+           text::encode(h.reason.empty() ? "-" : h.reason);
+  }
+  out += " pickups " + std::to_string(pickups.size());
+  for (const auto& p : pickups)
+    out += " " + std::to_string(p.location) + ":" + std::to_string(p.item);
+  return out + " name " + text::encode(slot_name, true);
+}
+
+std::optional<SaveBinding> SaveBinding::decode(std::string_view line) {
+  auto words = text::split_words(line);
+  size_t i = 0;
+  auto next = [&]() -> std::string_view { return i < words.size() ? words[i++] : ""; };
+  auto expect = [&](std::string_view word) { return next() == word; };
+  SaveBinding b;
+  if (!expect("apc-save") || !expect("1") || !expect("id")) return std::nullopt;
+  auto id = text::decode(next());
+  if (!id) return std::nullopt;
+  b.save_id = *id == "-" ? "" : *id;
+  if (!expect("applied") || !text::parse_int(next(), b.applied_count) || b.applied_count < 0) {
+    return std::nullopt;
+  }
+  if (!expect("fp") || !text::parse_int(next(), b.fingerprint, 16)) return std::nullopt;
+  if (!expect("slot") || !text::parse_int(next(), b.slot)) return std::nullopt;
+  if (!expect("seed")) return std::nullopt;
+  auto seed = next();
+  if (seed != "-") {
+    auto s = text::decode(seed);
+    if (!s || s->empty()) return std::nullopt;
+    b.seed = *s;
+  }
+  size_t count = 0;
+  if (!expect("held") || !text::parse_int(next(), count)) return std::nullopt;
+  for (size_t k = 0; k < count; ++k) {
+    auto word = next();
+    auto c1 = word.find(':');
+    auto c2 = c1 == std::string_view::npos ? c1 : word.find(':', c1 + 1);
+    if (c2 == std::string_view::npos || c2 != c1 + 2) return std::nullopt;
+    HeldEntry h;
+    if (!text::parse_int(word.substr(0, c1), h.index)) return std::nullopt;
+    char kind = word[c1 + 1];
+    if (kind != 't' && kind != 'u') return std::nullopt;
+    h.kind = kind == 't' ? HoldKind::Temporary : HoldKind::Unsupported;
+    auto reason = text::decode(word.substr(c2 + 1));
+    if (!reason) return std::nullopt;
+    h.reason = *reason == "-" ? "" : *reason;
+    if (h.index < 0 || h.index >= b.applied_count) return std::nullopt;
+    b.held.push_back(std::move(h));
+  }
+  if (!expect("pickups") || !text::parse_int(next(), count)) return std::nullopt;
+  for (size_t k = 0; k < count; ++k) {
+    auto word = next();
+    auto colon = word.find(':');
+    PickupGrant p;
+    if (colon == std::string_view::npos || !text::parse_int(word.substr(0, colon), p.location) ||
+        !text::parse_int(word.substr(colon + 1), p.item)) {
+      return std::nullopt;
+    }
+    b.pickups.push_back(p);
+  }
+  if (next() != "name") return std::nullopt;
+  if (i < words.size()) {
+    auto name = text::decode(line.substr(static_cast<size_t>(words[i].data() - line.data())));
+    if (!name) return std::nullopt;
+    b.slot_name = *name;
+  }
+  return b;
+}
+
+// FNV-1a over item, location and player of each entry, in order.
+uint64_t fingerprint_step(uint64_t fp, const Item& item) {
+  if (fp == 0) fp = 14695981039346656037ull;
+  auto mix = [&](uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+      fp ^= (v >> (8 * i)) & 0xff;
+      fp *= 1099511628211ull;
+    }
+  };
+  mix(static_cast<uint64_t>(item.item));
+  mix(static_cast<uint64_t>(item.location));
+  mix(static_cast<uint64_t>(static_cast<int64_t>(item.player)));
+  return fp;
+}
+
+std::vector<std::pair<int64_t, int64_t>> count_by_item(std::span<const Item> items) {
+  std::vector<std::pair<int64_t, int64_t>> counts;
+  std::unordered_map<int64_t, size_t> at;
+  for (const auto& item : items) {
+    auto [it, added] = at.try_emplace(item.item, counts.size());
+    if (added) {
+      counts.emplace_back(item.item, 1);
+    } else {
+      ++counts[it->second].second;
+    }
+  }
+  return counts;
+}
+
+// ---------------------------------------------------------------- ItemLedger
 
 void ItemLedger::on_connected() {
   items_.clear();
   known_ = true;
-  catch_up_end_ = 0;
+  live_ = true;
+  ++generation_;
 }
 
 ItemLedger::Result ItemLedger::on_received(int64_t index, std::span<const Item> items) {
+  ++generation_;
   if (index == 0) {  // the complete list: replace ours
     items_.assign(items.begin(), items.end());
     known_ = true;
-    catch_up_end_ = items_.size();
     return Result::Applied;
   }
   auto size = static_cast<int64_t>(items_.size());
@@ -73,46 +171,242 @@ ItemLedger::Result ItemLedger::on_received(int64_t index, std::span<const Item> 
 void ItemLedger::reset() {
   items_.clear();
   known_ = false;
+  live_ = false;
+  ++generation_;
+}
+
+void ItemLedger::set_cached(std::vector<Item> items) {
+  items_ = std::move(items);
+  known_ = true;
+  live_ = false;
+  ++generation_;
+}
+
+// ---------------------------------------------------------------- ItemTracker
+
+void ItemTracker::load(SaveBinding binding) {
+  binding_ = std::move(binding);
+  std::sort(binding_.held.begin(), binding_.held.end(),
+            [](const HeldEntry& a, const HeldEntry& b) { return a.index < b.index; });
+  due_.clear();
+  found_.clear();
+  for (const auto& h : binding_.held) due_.insert(h.index);  // a new session retries them
+  catch_up_end_ = ledger_.items().size();
+  verified_generation_ = ~0ull;
+}
+
+void ItemTracker::on_connected() {
+  ledger_.on_connected();
   catch_up_end_ = 0;
 }
 
-ItemBatch ItemLedger::take(int64_t applied_count, size_t max) const {
-  ItemBatch batch;
-  auto pend = pending(applied_count);
-  if (pend.empty()) return batch;
-  auto first = static_cast<size_t>(applied_count);
-  size_t n = pend.size();
-  if (first < catch_up_end_) {
-    batch.mode = ItemBatch::Mode::CatchUp;
-    n = catch_up_end_ - first;
+ItemLedger::Result ItemTracker::on_received(int64_t index, std::span<const Item> items) {
+  auto result = ledger_.on_received(index, items);
+  if (index == 0 && result == ItemLedger::Result::Applied) catch_up_end_ = ledger_.items().size();
+  return result;
+}
+
+void ItemTracker::reset_session() {
+  ledger_.reset();
+  catch_up_end_ = 0;
+}
+
+void ItemTracker::use_live_list(const ItemLedger& ledger) {
+  ledger_ = ledger;
+  verified_generation_ = ~0ull;  // generations of another ledger may repeat ours
+  catch_up_end_ = ledger_.items().size();
+}
+
+void ItemTracker::use_cached_list(std::vector<Item> items) {
+  ledger_.set_cached(std::move(items));
+  verified_generation_ = ~0ull;  // generations of another ledger may repeat ours
+  catch_up_end_ = ledger_.items().size();
+}
+
+ItemTracker::Verdict ItemTracker::verify() const {
+  if (verified_generation_ == ledger_.generation() && verified_count_ == binding_.applied_count) {
+    return verified_;
   }
-  n = n < max ? n : max;
-  batch.items.assign(pend.begin(), pend.begin() + static_cast<std::ptrdiff_t>(n));
-  batch.remaining = pend.size() - n;
+  const auto& items = ledger_.items();
+  auto n = binding_.applied_count;
+  Verdict v;
+  if (!ledger_.known()) {
+    v = Verdict::Unknown;
+  } else if (static_cast<int64_t>(items.size()) < n) {
+    v = Verdict::Shorter;
+  } else {
+    uint64_t fp = 0;
+    for (int64_t i = 0; i < n; ++i) fp = fingerprint_step(fp, items[static_cast<size_t>(i)]);
+    v = fp == binding_.fingerprint ? Verdict::Ok : Verdict::Different;
+  }
+  verified_generation_ = ledger_.generation();
+  verified_count_ = n;
+  verified_ = v;
+  return v;
+}
+
+ItemBatch ItemTracker::take(size_t max) {
+  ItemBatch batch;
+  if (max == 0) return batch;
+  absorb();
+  bool server = ledger_.live() && verify() == Verdict::Ok;
+  const auto& items = ledger_.items();
+  auto n = static_cast<size_t>(binding_.applied_count);
+  size_t fresh = server ? items.size() - n : 0;
+  size_t due = server ? due_.size() : 0;
+  if (!found_.empty()) {
+    batch.mode = ItemBatch::Mode::Found;
+    size_t count = std::min(max, found_.size());
+    batch.items.assign(found_.begin(), found_.begin() + static_cast<std::ptrdiff_t>(count));
+    batch.remaining = found_.size() - count + due + fresh;
+    return batch;
+  }
+  if (!server) return batch;
+  if (due) {
+    batch.mode = ItemBatch::Mode::Retry;
+    for (auto index : due_) {
+      if (batch.items.size() == max) break;
+      batch.items.push_back(items[static_cast<size_t>(index)]);
+    }
+    batch.remaining = due - batch.items.size() + fresh;
+    return batch;
+  }
+  if (fresh == 0) return batch;
+  size_t count = fresh;
+  if (n < catch_up_end_) {
+    batch.mode = ItemBatch::Mode::CatchUp;
+    count = catch_up_end_ - n;
+  }
+  count = std::min(count, max);
+  // Stop before an entry that matches a pickup grant: it is applied silently once it is next.
+  for (size_t k = n; k < n + count; ++k) {
+    const auto& e = items[k];
+    if (k > n && e.player == binding_.slot && binding_.picked_up(e.location)) {
+      count = k - n;
+      break;
+    }
+  }
+  batch.items.assign(items.begin() + static_cast<std::ptrdiff_t>(n),
+                     items.begin() + static_cast<std::ptrdiff_t>(n + count));
+  batch.remaining = fresh - count;
   return batch;
 }
 
-std::vector<std::pair<int64_t, int64_t>> count_by_item(std::span<const Item> items) {
-  std::vector<std::pair<int64_t, int64_t>> counts;
-  std::unordered_map<int64_t, size_t> at;
-  for (const auto& item : items) {
-    auto [it, added] = at.try_emplace(item.item, counts.size());
-    if (added) {
-      counts.emplace_back(item.item, 1);
-    } else {
-      ++counts[it->second].second;
+size_t ItemTracker::pending() const {
+  if (!ledger_.live() || verify() != Verdict::Ok) return found_.size();
+  return found_.size() + due_.size() +
+         (ledger_.items().size() - static_cast<size_t>(binding_.applied_count));
+}
+
+bool ItemTracker::advance(int64_t index) {
+  if (index != binding_.applied_count || !ledger_.live() || verify() != Verdict::Ok ||
+      index >= static_cast<int64_t>(ledger_.items().size())) {
+    return false;
+  }
+  binding_.fingerprint =
+      fingerprint_step(binding_.fingerprint, ledger_.items()[static_cast<size_t>(index)]);
+  ++binding_.applied_count;
+  verified_count_ = binding_.applied_count;  // still Ok: the new entry came from this list
+  return true;
+}
+
+bool ItemTracker::mark_applied(int64_t index) {
+  auto& held = binding_.held;
+  auto it = std::find_if(held.begin(), held.end(), [&](const auto& h) { return h.index == index; });
+  if (it != held.end()) {
+    held.erase(it);
+    due_.erase(index);
+    return true;
+  }
+  return advance(index);
+}
+
+bool ItemTracker::mark_held(int64_t index, HoldKind kind, std::string reason) {
+  auto& held = binding_.held;
+  auto it = std::find_if(held.begin(), held.end(), [&](const auto& h) { return h.index == index; });
+  if (it != held.end()) {
+    it->kind = kind;
+    it->reason = std::move(reason);
+    due_.erase(index);
+    return true;
+  }
+  if (!advance(index)) return false;
+  held.push_back({index, kind, std::move(reason)});
+  return true;
+}
+
+void ItemTracker::retry_held() {
+  for (const auto& h : binding_.held) due_.insert(h.index);
+}
+
+bool ItemTracker::has_own_entry_below_n(int64_t location) const {
+  const auto& items = ledger_.items();
+  auto n = std::min(static_cast<size_t>(binding_.applied_count), items.size());
+  for (size_t k = 0; k < n; ++k) {
+    if (items[k].player == binding_.slot && items[k].location == location) return true;
+  }
+  return false;
+}
+
+bool ItemTracker::found(int64_t location, int64_t item, int receiver, unsigned flags) {
+  if (!binding_.bound() || receiver != binding_.slot || !ledger_.known()) return false;
+  if (verify() != Verdict::Ok) return false;  // a list that isn't this save's can't tell
+  if (binding_.picked_up(location) || has_own_entry_below_n(location)) return false;
+  for (const auto& f : found_) {
+    if (f.location == location) return false;
+  }
+  found_.push_back(Item{-1, item, location, receiver, flags});
+  return true;
+}
+
+bool ItemTracker::mark_found(int64_t location) {
+  for (auto it = found_.begin(); it != found_.end(); ++it) {
+    if (it->location == location) {
+      binding_.pickups.push_back({location, it->item});
+      found_.erase(it);
+      return true;
     }
   }
-  return counts;
+  return false;
 }
 
-std::span<const Item> ItemLedger::pending(int64_t applied_count) const {
-  if (!known_ || applied_count < 0 || rolled_back(applied_count)) return {};
-  return std::span<const Item>(items_).subspan(static_cast<size_t>(applied_count));
+// Server entries for this slot's own pickups: one that is next (at N) and matches what was
+// granted counts as applied without granting it again. One with another item is offered
+// normally (the server's item is granted too) and reported. A find not applied yet gives way
+// to the server's entry.
+void ItemTracker::absorb() {
+  if (!ledger_.live() || verify() != Verdict::Ok) return;
+  const auto& items = ledger_.items();
+  if (!found_.empty()) {
+    for (size_t k = static_cast<size_t>(binding_.applied_count); k < items.size(); ++k) {
+      const auto& e = items[k];
+      if (e.player != binding_.slot) continue;
+      std::erase_if(found_, [&](const Item& f) { return f.location == e.location; });
+    }
+  }
+  while (static_cast<size_t>(binding_.applied_count) < items.size()) {
+    const auto& e = items[static_cast<size_t>(binding_.applied_count)];
+    if (e.player != binding_.slot) return;
+    auto& pickups = binding_.pickups;
+    auto it = std::find_if(pickups.begin(), pickups.end(),
+                           [&](const PickupGrant& p) { return p.location == e.location; });
+    if (it == pickups.end()) return;
+    if (it->item != e.item) {
+      warnings_.push_back("the server's item " + std::to_string(e.item) + " for location " +
+                          std::to_string(e.location) + " is not the item " +
+                          std::to_string(it->item) +
+                          " granted at pickup; the server's item is given too");
+      pickups.erase(it);
+      return;
+    }
+    pickups.erase(it);
+    absorbed_.push_back(e);
+    advance(e.index);
+  }
 }
 
-bool ItemLedger::rolled_back(int64_t applied_count) const {
-  return known_ && applied_count > static_cast<int64_t>(items_.size());
-}
+std::vector<Item> ItemTracker::take_absorbed() { return std::exchange(absorbed_, {}); }
+
+std::vector<std::string> ItemTracker::take_warnings() { return std::exchange(warnings_, {}); }
 
 }  // namespace apc

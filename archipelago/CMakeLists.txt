@@ -21,7 +21,7 @@ function(apc_quiet target)
 endfunction()
 
 # --- the core: check log, save binding, item ledger (no dependencies) ---
-add_library(apc_core STATIC src/check_log.cpp src/items.cpp)
+add_library(apc_core STATIC src/check_log.cpp src/items.cpp src/location_cache.cpp src/text.cpp)
 add_library(gml::archipelago-core ALIAS apc_core)
 target_include_directories(apc_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(apc_core PUBLIC cxx_std_20)
@@ -121,7 +121,8 @@ endif()
 apc_warnings(apc_client)
 
 if(GML_BUILD_EXAMPLES)
-  add_executable(apc-unit-tests tests/check_log_test.cpp tests/items_test.cpp tests/main.cpp)
+  add_executable(apc-unit-tests tests/check_log_test.cpp tests/items_test.cpp
+    tests/location_cache_test.cpp tests/main.cpp)
   target_link_libraries(apc-unit-tests PRIVATE apc_core)
   apc_warnings(apc-unit-tests)
   add_test(NAME apc-unit-tests COMMAND apc-unit-tests)
