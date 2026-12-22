@@ -11,6 +11,27 @@ if(PROJECT_IS_TOP_LEVEL)
   enable_testing()
 endif()
 
+# Reproducible Windows builds: the same commit gives the same bytes in any build folder.
+# - /Brepro: no timestamps in objects; the link derives the PE timestamp and PDB GUID from a hash
+#   of the output (lld-link: of the PDB). /PDBALTPATH records only the PDB's file name instead of
+#   its absolute path; debuggers find it next to the DLL. clang-cl sets MSVC too.
+# - clang-cl: keep the build's absolute paths out of the debug info, since lld-link hashes it.
+#   lld-link needs an absolute base for relative paths; /pdbsourcepath gives a fixed one.
+# Types in anonymous namespaces (lambdas in their functions too) still differ by folder: clang-cl
+# names them after a hash of the source file's absolute path. Code that must be reproducible keeps
+# its types in named namespaces (see hot-reload/host/host.cpp). The examples and tests don't.
+if(MSVC)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/Brepro>)
+  add_link_options(/Brepro "/PDBALTPATH:%_PDB%")
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    add_compile_options(
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.;/clang:-ffile-prefix-map=${CMAKE_BINARY_DIR}=build;/clang:-fdebug-compilation-dir=.>"
+      # only where there is debug info: elsewhere clang warns that it's unused
+      "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Debug,RelWithDebInfo>>:/clang:-gno-codeview-command-line>")
+    add_link_options("/pdbsourcepath:C:/src")
+  endif()
+endif()
+
 if(GML_HOT_RELOAD)
   add_subdirectory(hot-reload)
 endif()
