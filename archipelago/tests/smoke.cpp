@@ -4,9 +4,11 @@
 //
 //   gml-archipelago-smoke --server <url> --game <game> --slot <name> --dir <check log dir> --save
 //   <file>
-//             [--apply <n>|all] [--hold <n>] [--check <id>|first-missing] [--goal]
+//             [--apply <n>|all] [--hold <n>] [--check <id>[,<id>...]|first-missing]
+//             [--check-interval <ms>] [--goal]
 //             [--bind confirm|decline|auto] [--no-pickup-grants] [--lookup]
-//             [--resync] [--wait <seconds>] [--until-confirmed] [--budget <n>]
+//             [--resync] [--ca-file <pem>|NONE] [--wait <seconds>]
+//             [--until-confirmed|--until-resolved] [--budget <n>]
 //
 // --hold n: the first n new items can't be applied (held, temporary); they come back next
 // session. --lookup: prints what the missing locations hold (works offline from the cache).
@@ -30,10 +32,13 @@
 namespace {
 
 struct Args {
+  std::string ca_file;  // Config::ca_file: "" (the platform's roots), a PEM path, or "NONE"
   std::string server, game, slot, dir, save, apply = "0", check, bind = "confirm";
-  bool goal = false, until_confirmed = false, pickup_grants = true, lookup = false, resync = false;
+  bool goal = false, until_confirmed = false, until_resolved = false, pickup_grants = true,
+       lookup = false, resync = false;
   double wait = 5;
   size_t budget = 100, hold = 0;
+  int check_interval = 0;  // ms between the checks of a --check list
 };
 
 [[noreturn]] void usage() {
@@ -65,12 +70,16 @@ Args parse(int argc, char** argv) {
       a.hold = std::stoul(value());
     else if (k == "--check")
       a.check = value();
+    else if (k == "--check-interval")
+      a.check_interval = std::stoi(value());
     else if (k == "--goal")
       a.goal = true;
     else if (k == "--bind")
       a.bind = value();
     else if (k == "--no-pickup-grants")
       a.pickup_grants = false;
+    else if (k == "--ca-file")
+      a.ca_file = value();
     else if (k == "--lookup")
       a.lookup = true;
     else if (k == "--resync")
@@ -79,6 +88,8 @@ Args parse(int argc, char** argv) {
       a.wait = std::stod(value());
     else if (k == "--until-confirmed")
       a.until_confirmed = true;
+    else if (k == "--until-resolved")
+      a.until_resolved = true;
     else if (k == "--budget")
       a.budget = std::stoul(value());
     else
@@ -131,34 +142,51 @@ int main(int argc, char** argv) {
   cfg.mod_version = "smoke-1";
   cfg.print_others_items = true;
   cfg.check_log_dir = args.dir;
+  cfg.ca_file = args.ca_file;
   cfg.confirm_bind = args.bind != "auto";
   cfg.grant_own_items_at_pickup = args.pickup_grants;
   gml::archipelago::Client client(cfg);
   client.load_save(binding);
 
-  bool connected = false, checked = false, confirmed_ours = false, resynced = false,
-       resync_ready = false;
+  bool connected = false, checked = false, resolved = false, confirmed_ours = false,
+       resynced = false, resync_ready = false;
   int64_t our_check = -1;
   size_t applied = 0, held = 0;
   size_t apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
   auto start = std::chrono::steady_clock::now();
   auto deadline = start + std::chrono::milliseconds(static_cast<int>(args.wait * 1000));
 
+  // --check a,b,c: one check per --check-interval
+  std::vector<std::string> check_list;
+  for (size_t at = 0; !args.check.empty() && at <= args.check.size();) {
+    auto comma = args.check.find(',', at);
+    if (comma == std::string::npos) comma = args.check.size();
+    check_list.push_back(args.check.substr(at, comma - at));
+    at = comma + 1;
+  }
+  size_t next_check = 0;
+  auto next_check_at = std::chrono::steady_clock::now();
   auto do_check = [&] {
-    if (checked || args.check.empty()) return;
-    if (args.check == "first-missing") {
+    if (next_check >= check_list.size() || std::chrono::steady_clock::now() < next_check_at) {
+      return;
+    }
+    const auto& which = check_list[next_check];
+    if (which == "first-missing") {
       auto missing = client.missing_locations();
       if (missing.empty() || !client.lookup(missing.front())) return;  // wait for the scout
       our_check = missing.front();
     } else {
-      our_check = std::stoll(args.check);
+      our_check = std::stoll(which);
     }
-    checked = true;
+    ++next_check;
+    next_check_at =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(args.check_interval);
+    checked = next_check == check_list.size();
     auto r = client.check(our_check);
     const char* names[] = {"sending", "saved offline, sends on reconnect",
                            "saved unbound, sends once bound", "no save"};
     std::printf("check %lld: %s\n", static_cast<long long>(our_check), names[static_cast<int>(r)]);
-    if (args.goal) client.goal();
+    if (checked && args.goal) client.goal();
   };
 
   while (std::chrono::steady_clock::now() < deadline) {
@@ -195,6 +223,7 @@ int main(int argc, char** argv) {
                                                 gml::archipelago::event::ServerRollbackResolved>) {
               std::printf("event: server rollback resolved (%s)\n",
                           e.by_resync ? "re-synced" : "the server matches again");
+              resolved = true;
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::BindingProblem>) {
               std::printf("event: binding problem %d: %s\n", static_cast<int>(e.kind),
                           e.message.c_str());
@@ -274,6 +303,7 @@ int main(int argc, char** argv) {
       }
     }
     if (args.until_confirmed && confirmed_ours) break;
+    if (args.until_resolved && resolved) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
   }
 

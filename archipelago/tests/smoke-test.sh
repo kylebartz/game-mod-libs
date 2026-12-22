@@ -11,12 +11,26 @@
 # Needs Archipelago on PATH: either its ArchipelagoGenerate and ArchipelagoServer programs, or
 # the `archipelago` launcher from nixpkgs (the Nix dev shell has it). Everything Archipelago
 # writes goes to a temporary directory.
+#
+# SMOKE_RUNNER runs the client somewhere else (another machine, an emulator): when set, the client
+# is started as `$SMOKE_RUNNER <client arguments>` instead of the path above. The arguments name
+# local paths (--dir <check log folder>, --save <save file>) and a server on this machine
+# (--server ws://127.0.0.1:<port>). The runner must give the client those files and that server,
+# and bring the files back (changed, added or removed) before it exits; the client's output goes
+# to the runner's stdout. The server is stopped and started while a run goes on.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-smoke=${1:-$here/gml-archipelago-smoke}
-[[ -x $smoke ]] || smoke=$here/../../build/native/stage/bin/gml-archipelago-smoke
-[[ -x $smoke ]] || { echo "gml-archipelago-smoke not found; build the native preset first" >&2; exit 2; }
+if [[ -n ${SMOKE_RUNNER:-} ]]; then
+  read -r -a smoke <<<"$SMOKE_RUNNER"
+else
+  smoke=("${1:-$here/gml-archipelago-smoke}")
+  [[ -x ${smoke[0]} ]] || smoke=("$here/../../build/native/stage/bin/gml-archipelago-smoke")
+  [[ -x ${smoke[0]} ]] || {
+    echo "gml-archipelago-smoke not found; build the native preset first" >&2
+    exit 2
+  }
+fi
 
 ap() {  # ap Generate|Server args...
   if command -v "Archipelago$1" >/dev/null; then
@@ -126,9 +140,17 @@ run() {  # run <name> args...
   local name=$1
   shift
   echo "== $name"
-  "$smoke" --server "ws://127.0.0.1:$port" --game APQuest --slot Player \
+  "${smoke[@]}" --server "ws://127.0.0.1:$port" --game APQuest --slot Player \
     --dir "$work/saves/archipelago" "$@" >"$work/$name.log" 2>&1 || true
   sed 's/^/  | /' "$work/$name.log"
+}
+wait_for() {  # wait_for <file> <grep -E pattern> <seconds>
+  local i
+  for ((i = 0; i < $3 * 5; i++)); do
+    grep -Eq -- "$2" "$1" 2>/dev/null && return 0
+    sleep 0.2
+  done
+  return 1
 }
 save_id() { sed -nE 's/^archipelago-save 1 id ([0-9a-f]+) .*/\1/p' "$1"; }
 
@@ -257,10 +279,12 @@ restore() {  # restore <server name> <backup>: the server comes back from a back
 }
 restore 4 "$work/early.apsave"
 echo "== rollback, then the newer backup restored"
-"$smoke" --server "ws://127.0.0.1:$port" --game APQuest --slot Player --dir "$logs" \
-  --save "$save" --apply 0 --no-pickup-grants --wait 25 >"$work/rollback.log" 2>&1 &
+"${smoke[@]}" --server "ws://127.0.0.1:$port" --game APQuest --slot Player --dir "$logs" \
+  --save "$save" --apply 0 --no-pickup-grants --wait 60 --until-resolved \
+  >"$work/rollback.log" 2>&1 &
 smoke_pid=$!
-sleep 8
+# once the client has seen the rollback and the probe's reply, the newer backup comes back
+wait_for "$work/rollback.log" "^event: resync ready" 60 || echo "  (the client never got ready)"
 stop_server
 cp "$work/newer.apsave" "$apsave"
 start_server 5 "$multidata"
