@@ -26,6 +26,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -369,7 +370,7 @@ struct Session::Impl {
     ap->set_location_checked_handler([this](const std::list<int64_t>& locations) {
       frame.push_back(event::LocationsChecked{{locations.begin(), locations.end()}});
     });
-    ap->set_print_json_handler([this](const APClient::PrintJSONArgs& args) { on_print(args); });
+    ap->set_print_json_handler([this](const json& command) { on_print(command); });
     ap->set_bounced_handler([this](const json& packet) {
       event::Bounced e;
       e.games = packet.value("games", std::vector<std::string>{});
@@ -439,22 +440,36 @@ struct Session::Impl {
                                      {missing.begin(), missing.end()}});
   }
 
-  void on_print(const APClient::PrintJSONArgs& args) {
+  // PrintJSON is read here rather than through apclientpp's PrintJSONArgs, which reads
+  // command["data"] on a const packet: a packet without "data" is undefined behaviour there (an
+  // assertion in debug builds). Wrong types throw, and apclientpp drops the packet with a note.
+  void on_print(const json& command) {
     event::PrintJSON e;
-    e.type = args.type;
-    for (const auto& n : args.data) {
-      e.parts.push_back({n.type, n.text, n.color, n.player, n.flags, n.hintStatus});
+    e.type = command.value("type", std::string());
+    auto data = command.find("data");
+    if (data != command.end() && !data->is_null()) {
+      if (!data->is_array()) throw std::runtime_error("PrintJSON: data is not a list");
+      for (const auto& n : *data) {
+        e.parts.push_back({n.value("type", std::string()), n.value("text", std::string()),
+                           n.value("color", std::string()), n.value("player", 0),
+                           n.value("flags", 0U), n.value("hint_status", 0U)});
+      }
     }
-    if (args.receiving) e.receiving = *args.receiving;
-    if (args.item) {
-      e.item = Item{-1, args.item->item, args.item->location, args.item->player, args.item->flags};
+    if (auto it = command.find("receiving"); it != command.end()) e.receiving = it->get<int>();
+    if (auto it = command.find("item"); it != command.end()) {
+      e.item = Item{-1, it->value("item", int64_t{0}), it->value("location", int64_t{0}),
+                    it->value("player", 0), it->value("flags", 0U)};
     }
-    if (args.found) e.found = *args.found;
-    if (args.team) e.team = *args.team;
-    if (args.slot) e.slot = *args.slot;
-    if (args.countdown) e.countdown = *args.countdown;
-    if (args.message) e.message = *args.message;
-    if (args.tags) e.tags = {args.tags->begin(), args.tags->end()};
+    if (auto it = command.find("found"); it != command.end()) e.found = it->get<bool>();
+    if (auto it = command.find("team"); it != command.end()) e.team = it->get<int>();
+    if (auto it = command.find("slot"); it != command.end()) e.slot = it->get<int>();
+    if (auto it = command.find("countdown"); it != command.end()) e.countdown = it->get<int>();
+    if (auto it = command.find("message"); it != command.end()) {
+      e.message = it->get<std::string>();
+    }
+    if (auto it = command.find("tags"); it != command.end()) {
+      e.tags = it->get<std::vector<std::string>>();
+    }
     frame.push_back(std::move(e));
   }
 
