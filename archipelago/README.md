@@ -19,24 +19,26 @@ target_link_libraries(my-mod PRIVATE gml::archipelago)
 
 | Target | What |
 |---|---|
-| `gml::archipelago` | the client (`apc/client.hpp`), with its network on its own thread |
-| `gml::archipelago-core` | just the check log, item and cache logic (`apc/check_log.hpp`, `apc/items.hpp`, `apc/location_cache.hpp`), no dependencies |
+| `gml::archipelago` | the client (`gml/archipelago/client.hpp`), with its network on its own thread |
+| `gml::archipelago-core` | just the check log, item and cache logic (`gml/archipelago/check_log.hpp`, `gml/archipelago/items.hpp`, `gml/archipelago/location_cache.hpp`), no dependencies |
 
 Both are static libraries; the client's dependencies are built into it. They use the including
 project's `CMAKE_MSVC_RUNTIME_LIBRARY`.
 
 ```cpp
-#include <apc/client.hpp>
+#include <gml/archipelago/client.hpp>
 
-apc::Config config;
+namespace ap = gml::archipelago;
+
+ap::Config config;
 config.game = "My Game";                   // the apworld's game name
 config.server = "archipelago.gg:38281";    // tries wss://, then ws://
 config.slot_name = "Player";
 config.mod_version = "0.3.0";
 config.check_log_dir = save_dir / "archipelago";
-apc::Client client(config);
+ap::Client client(config);
 
-// a new game: apc::SaveBinding::create(), stored in the save from the start
+// a new game: ap::SaveBinding::create(), stored in the save from the start
 client.load_save(binding_from_save);
 
 // every frame, on the game thread:
@@ -46,13 +48,13 @@ for (auto& event : client.poll()) {
 if (game_can_take_items) {
   auto batch = client.pending_items(64);   // a budget per frame
   for (const auto& item : batch.items) {
-    if (batch.mode == apc::ItemBatch::Mode::Found) {
+    if (batch.mode == ap::ItemBatch::Mode::Found) {
       give(item.item);                     // an own-world item, granted at pickup
       client.mark_found(item.location);
     } else if (give(item.item)) {
       client.mark_applied(item.index);
     } else {
-      client.mark_held(item.index, apc::HoldKind::Temporary, "inventory full");
+      client.mark_held(item.index, ap::HoldKind::Temporary, "inventory full");
     }
   }
 }
@@ -71,7 +73,7 @@ The core is portable, so its tests run on Linux: `cmake --workflow --preset nati
 dev shell) builds everything natively and runs the unit tests.
 
 `tests/smoke-test.sh` (installed to `build/native/stage/bin`) runs a stand-in game
-(`apc-smoke`) against a real Archipelago server on localhost: binding new saves (connected first,
+(`gml-archipelago-smoke`) against a real Archipelago server on localhost: binding new saves (connected first,
 or played offline first; confirmed and declined), held items, own-world grants at pickup online
 and offline, offline lookups, a server restart, an older save, a save from another seed, and a
 room re-hosted without its save. It needs

@@ -1,4 +1,4 @@
-#include <apc/check_log.hpp>
+#include <gml/archipelago/check_log.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -10,10 +10,10 @@
 #include "check.hpp"
 
 namespace fs = std::filesystem;
-using apc::CheckLog;
-using apc::LogEntry;
-using apc::LogOwner;
-using apc::ParsedLog;
+using gml::archipelago::CheckLog;
+using gml::archipelago::LogEntry;
+using gml::archipelago::LogOwner;
+using gml::archipelago::ParsedLog;
 
 namespace {
 
@@ -22,10 +22,10 @@ const char kHeader[] = "archipelago-checks 1\nseed 38274619283746 slot 2 name Pl
 
 fs::path temp_file(const char* name) {
   static std::atomic<int> n{0};
-  auto dir =
-      fs::temp_directory_path() /
-      ("apc-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-       "-" + std::to_string(n++));
+  auto dir = fs::temp_directory_path() /
+             ("gml-archipelago-test-" +
+              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+              std::to_string(n++));
   fs::create_directories(dir);
   return dir / name;
 }
@@ -272,7 +272,7 @@ TEST(log_stops_writing_when_changed_to_unreadable) {
 }
 
 TEST(log_now_utc_is_parseable) {
-  auto line = std::string(kHeader) + "goal " + apc::text::now_utc() + " 1\n";
+  auto line = std::string(kHeader) + "goal " + gml::archipelago::text::now_utc() + " 1\n";
   CHECK(CheckLog::parse(line).entries.size() == 1);
 }
 

@@ -12,7 +12,7 @@
 #include <unistd.h>
 #endif
 
-namespace apc::text {
+namespace gml::archipelago::text {
 namespace fs = std::filesystem;
 
 namespace {
@@ -193,4 +193,4 @@ bool replace_file(const fs::path& path, std::string_view data, std::string& erro
   return true;
 }
 
-}  // namespace apc::text
+}  // namespace gml::archipelago::text

@@ -2,7 +2,8 @@
 // "save" (a file holding the binding; a new save if it doesn't exist), connects, applies items,
 // makes checks, and saves again.
 //
-//   apc-smoke --server <url> --game <game> --slot <name> --dir <check log dir> --save <file>
+//   gml-archipelago-smoke --server <url> --game <game> --slot <name> --dir <check log dir> --save
+//   <file>
 //             [--apply <n>|all] [--hold <n>] [--check <id>|first-missing] [--goal]
 //             [--bind confirm|decline|auto] [--no-pickup-grants] [--lookup]
 //             [--wait <seconds>] [--until-confirmed] [--budget <n>]
@@ -10,7 +11,7 @@
 // --hold n: the first n new items can't be applied (held, temporary); they come back next
 // session. --lookup: prints what the missing locations hold (works offline from the cache).
 // Prints one line per event and a summary; the script greps them.
-#include <apc/client.hpp>
+#include <gml/archipelago/client.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -89,15 +90,15 @@ std::string join(const std::vector<int64_t>& ids) {
   return out;
 }
 
-const char* mode_name(apc::ItemBatch::Mode mode) {
+const char* mode_name(gml::archipelago::ItemBatch::Mode mode) {
   switch (mode) {
-    case apc::ItemBatch::Mode::CatchUp:
+    case gml::archipelago::ItemBatch::Mode::CatchUp:
       return "catch-up";
-    case apc::ItemBatch::Mode::Live:
+    case gml::archipelago::ItemBatch::Mode::Live:
       return "live";
-    case apc::ItemBatch::Mode::Retry:
+    case gml::archipelago::ItemBatch::Mode::Retry:
       return "retry";
-    case apc::ItemBatch::Mode::Found:
+    case gml::archipelago::ItemBatch::Mode::Found:
       return "found";
   }
   return "?";
@@ -109,16 +110,17 @@ int main(int argc, char** argv) {
   Args args = parse(argc, argv);
   std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-  std::optional<apc::SaveBinding> loaded;
+  std::optional<gml::archipelago::SaveBinding> loaded;
   if (std::ifstream in(args.save); in) {
     std::string line;
     std::getline(in, line);
-    loaded = apc::SaveBinding::decode(line);
+    loaded = gml::archipelago::SaveBinding::decode(line);
   }
-  apc::SaveBinding binding = loaded ? *loaded : apc::SaveBinding::create();
+  gml::archipelago::SaveBinding binding =
+      loaded ? *loaded : gml::archipelago::SaveBinding::create();
   std::printf("save: %s%s\n", loaded ? "" : "new ", binding.encode().c_str());
 
-  apc::Config cfg;
+  gml::archipelago::Config cfg;
   cfg.game = args.game;
   cfg.server = args.server;
   cfg.slot_name = args.slot;
@@ -127,7 +129,7 @@ int main(int argc, char** argv) {
   cfg.check_log_dir = args.dir;
   cfg.confirm_bind = args.bind != "auto";
   cfg.grant_own_items_at_pickup = args.pickup_grants;
-  apc::Client client(cfg);
+  gml::archipelago::Client client(cfg);
   client.load_save(binding);
 
   bool connected = false, checked = false, confirmed_ours = false;
@@ -159,40 +161,40 @@ int main(int argc, char** argv) {
       std::visit(
           [&](auto& e) {
             using T = std::decay_t<decltype(e)>;
-            if constexpr (std::is_same_v<T, apc::event::Connected>) {
+            if constexpr (std::is_same_v<T, gml::archipelago::event::Connected>) {
               connected = true;
               std::printf("event: connected team %d slot %d\n", e.team, e.slot);
-            } else if constexpr (std::is_same_v<T, apc::event::Disconnected>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::Disconnected>) {
               std::printf("event: disconnected\n");
-            } else if constexpr (std::is_same_v<T, apc::event::Refused>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::Refused>) {
               std::printf("event: refused\n");
-            } else if constexpr (std::is_same_v<T, apc::event::BindProposed>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::BindProposed>) {
               std::printf("event: bind proposed slot %d (%s), %zu checks\n", e.slot,
                           e.slot_name.c_str(), e.unbound_checks);
               if (args.bind == "confirm") client.confirm_bind();
               if (args.bind == "decline") client.decline_bind();
-            } else if constexpr (std::is_same_v<T, apc::event::SaveBound>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::SaveBound>) {
               std::printf("event: save bound, %zu checks merged: %s\n", e.merged_checks,
                           e.binding.encode().c_str());
-            } else if constexpr (std::is_same_v<T, apc::event::BindingProblem>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::BindingProblem>) {
               std::printf("event: binding problem %d: %s\n", static_cast<int>(e.kind),
                           e.message.c_str());
-            } else if constexpr (std::is_same_v<T, apc::event::ItemsAvailable>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::ItemsAvailable>) {
               std::printf("event: items available %zu\n", e.count);
-            } else if constexpr (std::is_same_v<T, apc::event::ChecksConfirmed>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::ChecksConfirmed>) {
               std::printf("event: checks confirmed %s\n", join(e.locations).c_str());
               for (auto id : e.locations) confirmed_ours = confirmed_ours || id == our_check;
-            } else if constexpr (std::is_same_v<T, apc::event::PickupsConfirmed>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::PickupsConfirmed>) {
               for (const auto& i : e.items) {
                 std::printf("event: pickup confirmed: entry %lld item %lld location %lld\n",
                             static_cast<long long>(i.index), static_cast<long long>(i.item),
                             static_cast<long long>(i.location));
               }
-            } else if constexpr (std::is_same_v<T, apc::event::Print>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::Print>) {
               std::printf("print [%s]: %s\n", e.type.c_str(), e.text.c_str());
-            } else if constexpr (std::is_same_v<T, apc::event::DeathLink>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::DeathLink>) {
               std::printf("event: death link from %s\n", e.source.c_str());
-            } else if constexpr (std::is_same_v<T, apc::event::Log>) {
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::Log>) {
               std::printf("log: %s\n", e.text.c_str());
             }
           },
@@ -210,16 +212,17 @@ int main(int argc, char** argv) {
       if (!batch.items.empty()) {
         std::printf("apply %s: %zu items from entry %lld:", mode_name(batch.mode),
                     batch.items.size(), static_cast<long long>(batch.items.front().index));
-        for (auto [id, n] : apc::count_by_item(batch.items)) {
+        for (auto [id, n] : gml::archipelago::count_by_item(batch.items)) {
           std::printf(" %lldx%lld", static_cast<long long>(n), static_cast<long long>(id));
         }
         std::printf("\n");
         for (const auto& item : batch.items) {
-          if (batch.mode == apc::ItemBatch::Mode::Found) {
+          if (batch.mode == gml::archipelago::ItemBatch::Mode::Found) {
             client.mark_found(item.location);
-          } else if (batch.mode != apc::ItemBatch::Mode::Retry && held < args.hold) {
+          } else if (batch.mode != gml::archipelago::ItemBatch::Mode::Retry && held < args.hold) {
             ++held;
-            client.mark_held(item.index, apc::HoldKind::Temporary, "smoke: inventory full");
+            client.mark_held(item.index, gml::archipelago::HoldKind::Temporary,
+                             "smoke: inventory full");
             std::printf("held entry %lld\n", static_cast<long long>(item.index));
             continue;
           } else {
@@ -235,8 +238,9 @@ int main(int argc, char** argv) {
 
   auto b = client.binding();
   std::ofstream(args.save) << b.encode() << "\n";  // the game's save write
-  std::printf("state: %s\n",
-              client.state() == apc::ConnectionState::Connected ? "connected" : "not connected");
+  std::printf("state: %s\n", client.state() == gml::archipelago::ConnectionState::Connected
+                                 ? "connected"
+                                 : "not connected");
   std::printf("bound: %s\n", b.bound() ? "yes" : "no");
   std::printf("applied_count: %lld\n", static_cast<long long>(b.applied_count));
   std::printf("pickups: %zu\n", b.pickups.size());

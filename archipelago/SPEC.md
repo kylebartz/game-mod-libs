@@ -36,7 +36,7 @@ In one line each, for players:
   Sending it to the server is what releases the item placed there, to whichever world owns it.
 - **Own-world item**: an item placed in this slot's world for this same slot.
 - **Goal**: the slot's win condition. Reporting it is permanent.
-- **Save**: one of the game's save files. Each has a **binding** (`apc::SaveBinding`), stored in
+- **Save**: one of the game's save files. Each has a **binding** (`gml::archipelago::SaveBinding`), stored in
   the save, which says which slot the save belongs to and which items it has received.
 
 # Part 1: what the library does
@@ -57,7 +57,7 @@ Every save gets a binding when it is created (`SaveBinding::create()`). It holds
 | `pickups` | own-world items granted at pickup whose server entry hasn't been applied yet |
 
 `encode()` and `decode()` give a one-line text form:
-`apc-save 1 id <id> applied <N> fp <hex> slot <n> seed <seed> held <count> <index>:<t|u>:<reason> ... pickups <count> <location>:<item> ... name <name>`,
+`archipelago-save 1 id <id> applied <N> fp <hex> slot <n> seed <seed> held <count> <index>:<t|u>:<reason> ... pickups <count> <location>:<item> ... name <name>`,
 with the seed, the reasons and the name `%XX`-escaped. `decode()` rejects a line that doesn't
 parse, or whose held entries aren't below N.
 
@@ -99,7 +99,7 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
 The question the library answers exactly is "has this save received item instance X?":
 
 - Every item instance has a unique, stable identity: its **index** in the slot's ReceivedItems
-  list. The server only appends to that list and never reorders it. Every `apc::Item` the API
+  list. The server only appends to that list and never reorders it. Every `gml::archipelago::Item` the API
   hands out carries its `index`, `item`, `location`, finding `player` and `flags`.
 - For items from real locations, (finding player, location) is unique too. Items with special
   locations are only unique by index: Archipelago reserves location IDs ≤ 0, with `-1`

@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace apc {
+namespace gml::archipelago {
 
 // One entry of a slot's ReceivedItems list.
 struct Item {
@@ -59,8 +59,8 @@ struct SaveBinding {
   // A new, unbound save with a random save_id.
   static SaveBinding create();
   bool picked_up(int64_t location) const;
-  // One line of text: "apc-save 1 id ... applied ... fp ... slot ... seed ... held ... pickups ...
-  // name ...".
+  // One line of text: "archipelago-save 1 id ... applied ... fp ... slot ... seed ... held ...
+  // pickups ... name ...".
   std::string encode() const;
   static std::optional<SaveBinding> decode(std::string_view text);
 };
@@ -186,4 +186,4 @@ class ItemTracker {
   mutable Verdict verified_ = Verdict::Unknown;
 };
 
-}  // namespace apc
+}  // namespace gml::archipelago

@@ -1,11 +1,11 @@
-#include "apc/check_log.hpp"
+#include "gml/archipelago/check_log.hpp"
 
 #include <system_error>
 #include <utility>
 
 #include "text.hpp"
 
-namespace apc {
+namespace gml::archipelago {
 namespace fs = std::filesystem;
 
 namespace {
@@ -354,4 +354,4 @@ bool CheckLog::merge_and_rewrite() {
   return true;
 }
 
-}  // namespace apc
+}  // namespace gml::archipelago

@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-namespace apc::text {
+namespace gml::archipelago::text {
 
 // %XX-encodes '%', control characters, and spaces (all of them, or only leading and trailing
 // ones when `allow_inner_spaces`). Everything else, UTF-8 included, is kept as is.
@@ -40,4 +40,4 @@ std::optional<std::string> read_file(const std::filesystem::path& path);
 // Writes `data` to path.tmp, syncs it, and renames it over `path`.
 bool replace_file(const std::filesystem::path& path, std::string_view data, std::string& error);
 
-}  // namespace apc::text
+}  // namespace gml::archipelago::text

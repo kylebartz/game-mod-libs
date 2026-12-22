@@ -4,7 +4,7 @@
 // Locking: `m` guards everything the game thread can see. The I/O thread owns `ap` and never
 // holds `m` while calling into it in a way that can run our handlers (they take `m`); plain
 // getters are fine.
-#include "apc/client.hpp"
+#include "gml/archipelago/client.hpp"
 
 // Everything apclientpp includes, first, so the printf redirect below only reaches its code.
 #include <algorithm>
@@ -41,7 +41,7 @@
 #endif
 
 // apclientpp prints its notes to stdout/stderr; send them to our log instead.
-namespace apc::detail {
+namespace gml::archipelago::detail {
 inline std::function<void(std::string)>& ap_log_sink() {
   thread_local std::function<void(std::string)> sink;
   return sink;
@@ -69,11 +69,11 @@ inline int ap_fprintf(std::FILE*, const char* format, ...) {
   va_end(args);
   return 0;
 }
-}  // namespace apc::detail
+}  // namespace gml::archipelago::detail
 
 #define AP_NO_SCHEMA
-#define printf ::apc::detail::ap_printf
-#define fprintf ::apc::detail::ap_fprintf
+#define printf ::gml::archipelago::detail::ap_printf
+#define fprintf ::gml::archipelago::detail::ap_fprintf
 #include <apclient.hpp>
 #undef printf
 #undef fprintf
@@ -87,7 +87,7 @@ inline int ap_fprintf(std::FILE*, const char* format, ...) {
 
 #include "text.hpp"
 
-namespace apc {
+namespace gml::archipelago {
 namespace {
 
 using json = nlohmann::json;
@@ -1000,4 +1000,4 @@ void Client::send_death(std::string cause) {
   });
 }
 
-}  // namespace apc
+}  // namespace gml::archipelago

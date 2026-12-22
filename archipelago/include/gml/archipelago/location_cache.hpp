@@ -13,9 +13,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "apc/items.hpp"
+#include "gml/archipelago/items.hpp"
 
-namespace apc {
+namespace gml::archipelago {
 
 struct LocationContents {
   int64_t location = 0;
@@ -69,4 +69,4 @@ struct ItemListCache {
                     std::span<const Item> items, std::string& error);
 };
 
-}  // namespace apc
+}  // namespace gml::archipelago

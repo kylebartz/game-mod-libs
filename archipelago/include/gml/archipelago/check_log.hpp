@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-namespace apc {
+namespace gml::archipelago {
 
 // Whose log it is (its second line): a slot, or a save that isn't bound to one yet.
 struct LogOwner {
@@ -128,4 +128,4 @@ class CheckLog {
   std::filesystem::file_time_type mtime_{};
 };
 
-}  // namespace apc
+}  // namespace gml::archipelago

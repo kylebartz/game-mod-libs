@@ -16,7 +16,7 @@
 #include "items.hpp"
 #include "location_cache.hpp"
 
-namespace apc {
+namespace gml::archipelago {
 
 struct Config {
   std::string game;  // the apworld's game name, exactly
@@ -199,4 +199,4 @@ class Client {
   std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace apc
+}  // namespace gml::archipelago

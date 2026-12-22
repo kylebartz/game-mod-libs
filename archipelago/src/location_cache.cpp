@@ -1,10 +1,10 @@
-#include "apc/location_cache.hpp"
+#include "gml/archipelago/location_cache.hpp"
 
 #include <algorithm>
 
 #include "text.hpp"
 
-namespace apc {
+namespace gml::archipelago {
 
 namespace {
 constexpr char kMagic[] = "archipelago-locations";
@@ -181,4 +181,4 @@ bool ItemListCache::store(const std::filesystem::path& path, std::string_view se
   return text::replace_file(path, format(seed, slot, items), error);
 }
 
-}  // namespace apc
+}  // namespace gml::archipelago

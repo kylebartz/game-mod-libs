@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end test against a real Archipelago server on localhost: generates a one-player APQuest
-# seed, serves it, and runs apc-smoke (a stand-in for a game) through: a new save that binds when
+# seed, serves it, and runs gml-archipelago-smoke (a stand-in for a game) through: a new save that binds when
 # connected, a held item retried next session, a declined bind, a new save played offline and
 # bound later, offline checks with own-world grants at pickup, a server restart, an older save,
 # a save from another seed, and the room re-hosted without its save.
 #
-#   smoke-test.sh [path to apc-smoke]
+#   smoke-test.sh [path to gml-archipelago-smoke]
 #
 # Needs Archipelago on PATH: either its ArchipelagoGenerate and ArchipelagoServer programs, or
 # the `archipelago` launcher from nixpkgs (the Nix dev shell has it). Everything Archipelago
@@ -13,9 +13,9 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-smoke=${1:-$here/apc-smoke}
-[[ -x $smoke ]] || smoke=$here/../../build/native/stage/bin/apc-smoke
-[[ -x $smoke ]] || { echo "apc-smoke not found; build the native preset first" >&2; exit 2; }
+smoke=${1:-$here/gml-archipelago-smoke}
+[[ -x $smoke ]] || smoke=$here/../../build/native/stage/bin/gml-archipelago-smoke
+[[ -x $smoke ]] || { echo "gml-archipelago-smoke not found; build the native preset first" >&2; exit 2; }
 
 ap() {  # ap Generate|Server args...
   if command -v "Archipelago$1" >/dev/null; then
@@ -28,7 +28,7 @@ ap() {  # ap Generate|Server args...
   fi
 }
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/apc-smoke.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/gml-archipelago-smoke.XXXXXX")
 export HOME=$work/home XDG_DATA_HOME=$work/home/.local/share XDG_CACHE_HOME=$work/home/.cache \
   XDG_CONFIG_HOME=$work/home/.config
 mkdir -p "$HOME" "$work/players" "$work/saves/archipelago"
@@ -129,7 +129,7 @@ run() {  # run <name> args...
     --dir "$work/saves/archipelago" "$@" >"$work/$name.log" 2>&1 || true
   sed 's/^/  | /' "$work/$name.log"
 }
-save_id() { sed -nE 's/^apc-save 1 id ([0-9a-f]+) .*/\1/p' "$1"; }
+save_id() { sed -nE 's/^archipelago-save 1 id ([0-9a-f]+) .*/\1/p' "$1"; }
 
 logs=$work/saves/archipelago
 start_server 1 "$multidata"
@@ -139,7 +139,7 @@ run "new save" --save "$save" --apply all --hold 1 --check first-missing --looku
 log=$work/"new save".log
 expect "$log" "extensions: permessage-deflate" "permessage-deflate negotiated"
 expect "$log" "event: bind proposed slot 1 \(Player\), 0 checks" "binding was proposed"
-expect "$log" "event: save bound, 0 checks merged: apc-save 1 id [0-9a-f]+ applied 0 " \
+expect "$log" "event: save bound, 0 checks merged: archipelago-save 1 id [0-9a-f]+ applied 0 " \
   "the new save was bound once confirmed"
 expect "$log" "apply catch-up: 2 items from entry 0: 2x" "the two identical start items came"
 expect "$log" "^held entry 0$" "the first was held"

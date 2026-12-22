@@ -1,13 +1,13 @@
-#include <apc/items.hpp>
+#include <gml/archipelago/items.hpp>
 
 #include "check.hpp"
 
-using apc::HoldKind;
-using apc::Item;
-using apc::ItemBatch;
-using apc::ItemLedger;
-using apc::ItemTracker;
-using apc::SaveBinding;
+using gml::archipelago::HoldKind;
+using gml::archipelago::Item;
+using gml::archipelago::ItemBatch;
+using gml::archipelago::ItemLedger;
+using gml::archipelago::ItemTracker;
+using gml::archipelago::SaveBinding;
 
 namespace {
 
@@ -40,7 +40,8 @@ SaveBinding save_after(const std::vector<int64_t>& list, int64_t n) {
   b.slot = 1;
   b.slot_name = "P";
   auto items = packet(0, list);
-  for (int64_t i = 0; i < n; ++i) b.fingerprint = apc::fingerprint_step(b.fingerprint, items[i]);
+  for (int64_t i = 0; i < n; ++i)
+    b.fingerprint = gml::archipelago::fingerprint_step(b.fingerprint, items[i]);
   b.applied_count = n;
   return b;
 }
@@ -207,7 +208,7 @@ TEST(tracker_crash_mid_batch_replays_from_the_save) {
 
 TEST(count_by_item_keeps_first_appearance_order) {
   auto items = packet(0, {5, 3, 5, 5, 9, 3});
-  auto counts = apc::count_by_item(items);
+  auto counts = gml::archipelago::count_by_item(items);
   CHECK(counts == (std::vector<std::pair<int64_t, int64_t>>{{5, 3}, {3, 2}, {9, 1}}));
 }
 
@@ -237,9 +238,11 @@ TEST(binding_round_trips) {
   CHECK(fresh && !fresh->bound() && fresh->applied_count == 0 && !fresh->save_id.empty());
   CHECK(!SaveBinding::decode("nonsense"));
   CHECK(!SaveBinding::decode(
-      "apc-save 1 id x applied 1 fp 0 slot 1 seed 1 held 1 5:t:- pickups 0 name P"));  // held >= N
+      "archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 held 1 5:t:- pickups 0 name P"));  // held
+                                                                                               // >=
+                                                                                               // N
   CHECK(!SaveBinding::decode(
-      "apc-save 1 id x applied 1 fp 0 slot 1 seed 1 held 0 name P"));  // no pickups list
+      "archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 held 0 name P"));  // no pickups list
 
   SaveBinding p = SaveBinding::create();
   p.seed = "1";
@@ -308,7 +311,7 @@ TEST(pickup_not_granted_when_the_save_has_the_server_entry) {
   list.push_back(own(1, 9, 500));
   ItemTracker t;
   auto b = save_after({1}, 1);
-  b.fingerprint = apc::fingerprint_step(b.fingerprint, list[1]);
+  b.fingerprint = gml::archipelago::fingerprint_step(b.fingerprint, list[1]);
   b.applied_count = 2;
   t.load(b);
   t.use_cached_list(list);

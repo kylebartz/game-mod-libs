@@ -5,7 +5,7 @@
 #include <functional>
 #include <vector>
 
-namespace apc_test {
+namespace gml_archipelago_test {
 
 struct Test {
   const char* name;
@@ -23,18 +23,18 @@ struct Register {
   Register(const char* name, std::function<void()> fn) { tests().push_back({name, std::move(fn)}); }
 };
 
-}  // namespace apc_test
+}  // namespace gml_archipelago_test
 
-#define APC_CAT2(a, b) a##b
-#define APC_CAT(a, b) APC_CAT2(a, b)
-#define TEST(name)                                                   \
-  static void name();                                                \
-  static ::apc_test::Register APC_CAT(register_, name)(#name, name); \
+#define GML_ARCHIPELAGO_CAT2(a, b) a##b
+#define GML_ARCHIPELAGO_CAT(a, b) GML_ARCHIPELAGO_CAT2(a, b)
+#define TEST(name)                                                                           \
+  static void name();                                                                        \
+  static ::gml_archipelago_test::Register GML_ARCHIPELAGO_CAT(register_, name)(#name, name); \
   static void name()
 #define CHECK(cond)                                                          \
   do {                                                                       \
     if (!(cond)) {                                                           \
       std::printf("  %s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
-      ++::apc_test::failures();                                              \
+      ++::gml_archipelago_test::failures();                                  \
     }                                                                        \
   } while (0)

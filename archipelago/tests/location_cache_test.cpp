@@ -1,4 +1,4 @@
-#include <apc/location_cache.hpp>
+#include <gml/archipelago/location_cache.hpp>
 
 #include <chrono>
 #include <filesystem>
@@ -6,9 +6,9 @@
 
 #include "check.hpp"
 
-using apc::ItemListCache;
-using apc::LocationCache;
-using apc::LocationContents;
+using gml::archipelago::ItemListCache;
+using gml::archipelago::LocationCache;
+using gml::archipelago::LocationContents;
 
 TEST(location_cache_round_trips) {
   std::vector<LocationContents> entries{
@@ -28,7 +28,7 @@ TEST(location_cache_round_trips) {
 
 TEST(location_cache_stores_and_loads) {
   auto dir = std::filesystem::temp_directory_path() /
-             ("apc-test-loc-" +
+             ("gml-archipelago-test-loc-" +
               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   auto path = dir / LocationCache::file_name("9", 1);
   {
@@ -60,7 +60,7 @@ TEST(location_cache_rejects_a_damaged_file) {
   CHECK(!LocationCache::parse(text + "5 6 1 0 C P G\n", "9", 1));  // more than counted
 
   auto dir = std::filesystem::temp_directory_path() /
-             ("apc-test-dmg-" +
+             ("gml-archipelago-test-dmg-" +
               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   std::filesystem::create_directories(dir);
   auto path = dir / "locations.txt";
@@ -72,7 +72,8 @@ TEST(location_cache_rejects_a_damaged_file) {
 }
 
 TEST(item_list_cache_round_trips_and_rejects_damage) {
-  std::vector<apc::Item> items{{0, 5, -2, 0, 0}, {1, 5, -2, 0, 0}, {2, 77, 1234, 3, 1}};
+  std::vector<gml::archipelago::Item> items{
+      {0, 5, -2, 0, 0}, {1, 5, -2, 0, 0}, {2, 77, 1234, 3, 1}};
   auto text = ItemListCache::format("seed x", 2, items);
   auto back = ItemListCache::parse(text, "seed x", 2);
   CHECK(back && back->size() == 3 && (*back)[1].index == 1 && (*back)[1].item == 5 &&

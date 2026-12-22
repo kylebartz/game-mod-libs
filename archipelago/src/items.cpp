@@ -1,4 +1,4 @@
-#include "apc/items.hpp"
+#include "gml/archipelago/items.hpp"
 
 #include <algorithm>
 #include <random>
@@ -6,7 +6,7 @@
 
 #include "text.hpp"
 
-namespace apc {
+namespace gml::archipelago {
 
 // ---------------------------------------------------------------- SaveBinding
 
@@ -37,10 +37,10 @@ SaveBinding SaveBinding::create() {
 std::string SaveBinding::encode() const {
   char fp[17];
   std::snprintf(fp, sizeof fp, "%016llx", static_cast<unsigned long long>(fingerprint));
-  std::string out = "apc-save 1 id " + text::encode(save_id.empty() ? "-" : save_id) + " applied " +
-                    std::to_string(applied_count) + " fp " + fp + " slot " + std::to_string(slot) +
-                    " seed " + (seed.empty() ? "-" : text::encode(seed)) + " held " +
-                    std::to_string(held.size());
+  std::string out = "archipelago-save 1 id " + text::encode(save_id.empty() ? "-" : save_id) +
+                    " applied " + std::to_string(applied_count) + " fp " + fp + " slot " +
+                    std::to_string(slot) + " seed " + (seed.empty() ? "-" : text::encode(seed)) +
+                    " held " + std::to_string(held.size());
   for (const auto& h : held) {
     out += " " + std::to_string(h.index) + (h.kind == HoldKind::Temporary ? ":t:" : ":u:") +
            text::encode(h.reason.empty() ? "-" : h.reason);
@@ -57,7 +57,7 @@ std::optional<SaveBinding> SaveBinding::decode(std::string_view line) {
   auto next = [&]() -> std::string_view { return i < words.size() ? words[i++] : ""; };
   auto expect = [&](std::string_view word) { return next() == word; };
   SaveBinding b;
-  if (!expect("apc-save") || !expect("1") || !expect("id")) return std::nullopt;
+  if (!expect("archipelago-save") || !expect("1") || !expect("id")) return std::nullopt;
   auto id = text::decode(next());
   if (!id) return std::nullopt;
   b.save_id = *id == "-" ? "" : *id;
@@ -409,4 +409,4 @@ std::vector<Item> ItemTracker::take_absorbed() { return std::exchange(absorbed_,
 
 std::vector<std::string> ItemTracker::take_warnings() { return std::exchange(warnings_, {}); }
 
-}  // namespace apc
+}  // namespace gml::archipelago
