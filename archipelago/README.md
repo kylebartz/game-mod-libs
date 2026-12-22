@@ -5,8 +5,9 @@ Archipelago server, and keeps track of the items the game has to apply and the c
 made, so that reloading saves, playing offline and reconnecting all do the right thing.
 
 It knows nothing about any specific game. A game integration tells it which save is loaded and
-which checks the player made, and applies the items it hands out. [DESIGN.md](DESIGN.md) is the
-contract: what it does with items, checks and saves, and why. Read it before integrating a game.
+which checks the player made, and applies the items it hands out. [SPEC.md](SPEC.md) is the
+specification: what the library does with items, checks and saves, and what an integration must
+do in return. Read it before integrating a game.
 
 ## Using it in a project
 
@@ -19,7 +20,7 @@ target_link_libraries(my-mod PRIVATE gml::archipelago)
 | Target | What |
 |---|---|
 | `gml::archipelago` | the client (`apc/client.hpp`), with its network on its own thread |
-| `gml::archipelago-core` | just the check log and item logic (`apc/check_log.hpp`, `apc/items.hpp`), no dependencies |
+| `gml::archipelago-core` | just the check log, item and cache logic (`apc/check_log.hpp`, `apc/items.hpp`, `apc/location_cache.hpp`), no dependencies |
 
 Both are static libraries; the client's dependencies are built into it. They use the including
 project's `CMAKE_MSVC_RUNTIME_LIBRARY`.
@@ -32,23 +33,36 @@ config.game = "My Game";                   // the apworld's game name
 config.server = "archipelago.gg:38281";    // tries wss://, then ws://
 config.slot_name = "Player";
 config.mod_version = "0.3.0";
-config.check_log_path = [&](const std::string& seed, int slot) {
-  return save_dir / "archipelago" / apc::CheckLog::file_name(seed, slot);
-};
+config.check_log_dir = save_dir / "archipelago";
 apc::Client client(config);
 
-client.load_save(binding_from_save);       // apc::SaveBinding{} for a new save
+// a new game: apc::SaveBinding::create(), stored in the save from the start
+client.load_save(binding_from_save);
 
 // every frame, on the game thread:
-for (auto& event : client.poll()) { /* show it; store event::SaveBound's binding */ }
+for (auto& event : client.poll()) {
+  // show it; answer event::BindProposed with client.confirm_bind() or client.decline_bind()
+}
 if (game_can_take_items) {
   auto batch = client.pending_items(64);   // a budget per frame
-  for (auto [item, count] : apc::count_by_item(batch.items)) give(item, count);
-  client.mark_applied(batch.items.size());
+  for (const auto& item : batch.items) {
+    if (batch.mode == apc::ItemBatch::Mode::Found) {
+      give(item.item);                     // an own-world item, granted at pickup
+      client.mark_found(item.location);
+    } else if (give(item.item)) {
+      client.mark_applied(item.index);
+    } else {
+      client.mark_held(item.index, apc::HoldKind::Temporary, "inventory full");
+    }
+  }
 }
 // when the player opens a chest:
 client.check(location_id);                 // saved to the check log, then sent
-// when the game saves: store client.binding().encode() in the save
+auto contents = client.lookup(location_id);  // what is there, offline too once connected
+// at a safe point, e.g. after the player frees space:
+client.retry_held();
+// when the game saves, in the same write as the items' effects:
+save.archipelago = client.binding().encode();
 ```
 
 ## Testing
@@ -57,8 +71,10 @@ The core is portable, so its tests run on Linux: `cmake --workflow --preset nati
 dev shell) builds everything natively and runs the unit tests.
 
 `tests/smoke-test.sh` (installed to `build/native/stage/bin`) runs a stand-in game
-(`apc-smoke`) against a real Archipelago server on localhost: a new save, a reconnect, a check
-made offline, a server restart, an older save, and a save from another seed. It needs
+(`apc-smoke`) against a real Archipelago server on localhost: binding new saves (connected first,
+or played offline first; confirmed and declined), held items, own-world grants at pickup online
+and offline, offline lookups, a server restart, an older save, a save from another seed, and a
+room re-hosted without its save. It needs
 Archipelago's generator and server on PATH; the Nix dev shell provides them on x86_64 Linux.
 
 ## Third-party code
