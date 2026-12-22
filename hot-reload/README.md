@@ -49,10 +49,19 @@ add_library(my-mod SHARED mod.cpp)
 target_link_libraries(my-mod PRIVATE gml::mod)
 
 # development installs only: the host, loading my-mod.dll from the same folder
-gml_install_hot_reload_host(DESTINATION Game/Binaries/Win64 NAME hot-reload-host.asi MOD my-mod.dll)
+option(MY_MOD_DEV "Install the hot-reload host (development builds)" ON)
+if(MY_MOD_DEV)
+  gml_install_hot_reload_host(DESTINATION Game/Binaries/Win64 NAME hot-reload-host.asi
+                              MOD my-mod.dll PORT 27050)
+endif()
 ```
 
 `NAME hot-reload-host.asi` suits Ultimate ASI Loader; use whatever name your loader picks up.
+
+**Never ship the host.** It exists for development: it takes unauthenticated commands from any
+program on the machine (when its port is on), and loads whatever the ini points at. Release
+builds install the mod alone, started by the release loader; the contract above needs no host.
+Commands are off unless `PORT` is given.
 
 ## Configuration
 
@@ -61,7 +70,7 @@ gml_install_hot_reload_host(DESTINATION Game/Binaries/Win64 NAME hot-reload-host
 ```ini
 [hot-reload]
 mod = my-mod.dll ; relative to the host's folder
-port = 27050     ; commands on 127.0.0.1, 0 turns them off
+port = 27050     ; commands on 127.0.0.1; missing or 0: off
 watch = 1        ; reload when the mod file changes
 ```
 

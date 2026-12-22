@@ -237,10 +237,11 @@ TEST(binding_round_trips) {
   auto fresh = SaveBinding::decode(SaveBinding::create().encode());
   CHECK(fresh && !fresh->bound() && fresh->applied_count == 0 && !fresh->save_id.empty());
   CHECK(!SaveBinding::decode("nonsense"));
-  CHECK(!SaveBinding::decode(
-      "archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 held 1 5:t:- pickups 0 name P"));  // held
-                                                                                               // >=
-                                                                                               // N
+  CHECK(
+      !SaveBinding::decode("archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 held 1 5:t:- "
+                           "pickups 0 name P"));  // held
+                                                  // >=
+                                                  // N
   CHECK(!SaveBinding::decode(
       "archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 held 0 name P"));  // no pickups list
 

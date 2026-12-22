@@ -38,7 +38,9 @@ target_compile_options(gml_hot_reload_host PRIVATE /W4 /utf-8)
 
 # gml_install_hot_reload_host(DESTINATION <dir> [NAME <file>] MOD <path> [PORT <n>] [WATCH ON|OFF])
 #   Installs the host as <dir>/<file> (default hot-reload-host.dll; hot-reload-host.asi for
-#   Ultimate ASI Loader) with a hot-reload-host.ini that loads MOD (relative to <dir>).
+#   Ultimate ASI Loader) with a hot-reload-host.ini that loads MOD (relative to <dir>). Commands
+#   on 127.0.0.1 are off unless PORT is given. The host is a development tool: never install it
+#   in a release build.
 function(gml_install_hot_reload_host)
   cmake_parse_arguments(arg "" "DESTINATION;NAME;MOD;PORT;WATCH" "" ${ARGN})
   if(NOT arg_DESTINATION OR NOT arg_MOD)
@@ -48,7 +50,7 @@ function(gml_install_hot_reload_host)
     set(arg_NAME hot-reload-host.dll)
   endif()
   if(NOT DEFINED arg_PORT)
-    set(arg_PORT 27050)
+    set(arg_PORT 0)
   endif()
   if(NOT DEFINED arg_WATCH OR arg_WATCH)
     set(watch 1)

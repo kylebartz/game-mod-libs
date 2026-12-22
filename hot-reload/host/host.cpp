@@ -4,7 +4,7 @@
 // Configured by hot-reload-host.ini next to this DLL:
 //   [hot-reload]
 //   mod   = mod.dll   ; the mod, relative to this DLL's folder
-//   port  = 27050     ; command port on 127.0.0.1 (0: off)
+//   port  = 27050     ; command port on 127.0.0.1 (missing or 0: off)
 //   watch = 1         ; reload when the mod file changes
 //
 // Reloading is safe because the host, not the mod, owns everything that outlives a call into the
@@ -39,7 +39,7 @@ fs::path self_dir;
 
 struct Config {
   fs::path mod;
-  int port = 27050;
+  int port = 0;  // off unless the ini turns it on
   bool watch = true;
 } config;
 
