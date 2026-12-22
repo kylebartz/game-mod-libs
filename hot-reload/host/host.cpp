@@ -1,8 +1,8 @@
-// mhr-host.dll: loaded into a game (by any DLL loader), it loads one mod DLL and reloads it while
-// the game runs: when the mod file changes, or on a command sent to a localhost port.
+// hot-reload-host.dll: loaded into a game (by any DLL loader), it loads one mod DLL and reloads it
+// while the game runs: when the mod file changes, or on a command sent to a localhost port.
 //
-// Configured by mhr-host.ini next to this DLL:
-//   [mhr]
+// Configured by hot-reload-host.ini next to this DLL:
+//   [hot-reload]
 //   mod   = mod.dll   ; the mod, relative to this DLL's folder
 //   port  = 27050     ; command port on 127.0.0.1 (0: off)
 //   watch = 1         ; reload when the mod file changes
@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-#include "mhr/mod.h"
+#include "gml/mod.h"
 
 namespace fs = std::filesystem;
 
@@ -75,13 +75,13 @@ void logf(const char* level, const char* format, ...) {
   log_line(level, "host", message);
 }
 
-const char* level_name(mhr_log_level level) {
+const char* level_name(gml_mod_log_level level) {
   switch (level) {
-    case MHR_LOG_DEBUG:
+    case GML_MOD_LOG_DEBUG:
       return "DEBUG";
-    case MHR_LOG_INFO:
+    case GML_MOD_LOG_INFO:
       return "INFO";
-    case MHR_LOG_WARN:
+    case GML_MOD_LOG_WARN:
       return "WARN";
     default:
       return "ERROR";
@@ -113,7 +113,7 @@ std::map<std::string, Block> blocks;
 std::mutex hook_mutex;
 std::vector<void*> hooks;  // targets hooked by the loaded mod
 
-void host_log(void*, mhr_log_level level, const char* message) {
+void host_log(void*, gml_mod_log_level level, const char* message) {
   log_line(level_name(level), "mod", message ? message : "");
 }
 
@@ -175,17 +175,17 @@ void remove_all_hooks() {
 
 std::recursive_mutex mod_mutex;  // load, unload and reload run one at a time
 HMODULE mod_module;
-mhr_mod_shutdown_fn mod_shutdown;
+gml_mod_shutdown_fn mod_shutdown;
 bool mod_loaded;
 unsigned generation;  // successful loads so far
 unsigned attempts;    // load attempts so far (each gets its own copy folder)
 std::string last_error;
 FILETIME attempted_write_time;  // the mod file version last loaded (or tried)
-mhr_host current_host;
+gml_mod_host current_host;
 
 // SEH wrappers: a crash in the mod's init or shutdown is reported instead of taking the game
 // down. (No C++ objects with destructors may live in a function with __try.)
-int call_init(mhr_mod_init_fn init, const mhr_host* host, DWORD* exception) {
+int call_init(gml_mod_init_fn init, const gml_mod_host* host, DWORD* exception) {
   __try {
     return init(host);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -194,7 +194,7 @@ int call_init(mhr_mod_init_fn init, const mhr_host* host, DWORD* exception) {
   }
 }
 
-bool call_shutdown(mhr_mod_shutdown_fn shutdown, DWORD* exception) {
+bool call_shutdown(gml_mod_shutdown_fn shutdown, DWORD* exception) {
   __try {
     shutdown();
     return true;
@@ -226,7 +226,7 @@ bool file_write_time(const fs::path& path, FILETIME* time, ULONGLONG* size = nul
 bool load() {
   std::lock_guard lock(mod_mutex);
   if (mod_loaded) return true;
-  if (config.mod.empty()) return fail("no mod configured (mod = ... in mhr-host.ini)");
+  if (config.mod.empty()) return fail("no mod configured (mod = ... in hot-reload-host.ini)");
   if (!file_write_time(config.mod, &attempted_write_time)) {
     return fail("no mod at %s", narrow(config.mod).c_str());
   }
@@ -234,8 +234,8 @@ bool load() {
   // Load a copy, so the build can overwrite the original while this one is in use. Each attempt
   // gets its own folder, keeping the file name (and the PDB beside it) intact for debuggers.
   std::error_code ec;
-  fs::path dir = fs::temp_directory_path(ec) / "mhr" / std::to_string(GetCurrentProcessId()) /
-                 std::to_string(attempts++);
+  fs::path dir = fs::temp_directory_path(ec) / "gml-hot-reload" /
+                 std::to_string(GetCurrentProcessId()) / std::to_string(attempts++);
   fs::create_directories(dir, ec);
   fs::path copy = dir / config.mod.filename();
   if (!fs::copy_file(config.mod, copy, fs::copy_options::overwrite_existing, ec)) {
@@ -248,24 +248,24 @@ bool load() {
 
   HMODULE module = LoadLibraryW(copy.c_str());
   if (!module) return fail("loading %s failed (error %lu)", narrow(copy).c_str(), GetLastError());
-  auto init = reinterpret_cast<mhr_mod_init_fn>(GetProcAddress(module, MHR_MOD_INIT_NAME));
+  auto init = reinterpret_cast<gml_mod_init_fn>(GetProcAddress(module, GML_MOD_INIT_NAME));
   auto shutdown =
-      reinterpret_cast<mhr_mod_shutdown_fn>(GetProcAddress(module, MHR_MOD_SHUTDOWN_NAME));
+      reinterpret_cast<gml_mod_shutdown_fn>(GetProcAddress(module, GML_MOD_SHUTDOWN_NAME));
   if (!init || !shutdown) {
     FreeLibrary(module);  // none of its code has run yet
     return fail("%s does not export %s and %s", narrow(config.mod.filename()).c_str(),
-                MHR_MOD_INIT_NAME, MHR_MOD_SHUTDOWN_NAME);
+                GML_MOD_INIT_NAME, GML_MOD_SHUTDOWN_NAME);
   }
 
-  current_host =
-      mhr_host{MHR_ABI_VERSION, generation, nullptr, host_log, host_hook, host_unhook, host_state};
+  current_host = gml_mod_host{GML_MOD_ABI_VERSION, generation,  nullptr,   host_log,
+                              host_hook,           host_unhook, host_state};
   DWORD exception = 0;
   int result = call_init(init, &current_host, &exception);
   if (exception || result != 0) {
     remove_all_hooks();  // the module stays mapped: hooks or threads may have run its code
     if (exception)
-      return fail("the mod crashed in %s (exception 0x%08lx)", MHR_MOD_INIT_NAME, exception);
-    return fail("the mod's %s returned %d", MHR_MOD_INIT_NAME, result);
+      return fail("the mod crashed in %s (exception 0x%08lx)", GML_MOD_INIT_NAME, exception);
+    return fail("the mod's %s returned %d", GML_MOD_INIT_NAME, result);
   }
 
   mod_module = module;
@@ -282,7 +282,7 @@ void unload() {
   if (!mod_loaded) return;
   DWORD exception = 0;
   if (!call_shutdown(mod_shutdown, &exception)) {
-    logf("ERROR", "the mod crashed in %s (exception 0x%08lx)", MHR_MOD_SHUTDOWN_NAME, exception);
+    logf("ERROR", "the mod crashed in %s (exception 0x%08lx)", GML_MOD_SHUTDOWN_NAME, exception);
   }
   remove_all_hooks();
   // The module is deliberately not freed (see the top of this file).
@@ -377,7 +377,7 @@ std::string run_command(const std::string& line) {
     std::snprintf(numbers, sizeof numbers,
                   "\"loaded\":%s,\"generation\":%u,\"hooks\":%zu,\"pid\":%lu,\"abi\":%d",
                   mod_loaded ? "true" : "false", mod_loaded ? generation - 1 : generation,
-                  hook_count, GetCurrentProcessId(), MHR_ABI_VERSION);
+                  hook_count, GetCurrentProcessId(), GML_MOD_ABI_VERSION);
     return "{\"mod\":" + json_string(narrow(config.mod)) + "," + numbers +
            ",\"lastError\":" + json_string(last_error) + "}\n";
   }
@@ -453,12 +453,13 @@ DWORD WINAPI server_thread(LPVOID) {
 // --- startup ---
 
 void read_config() {
-  fs::path ini = self_dir / "mhr-host.ini";
+  fs::path ini = self_dir / "hot-reload-host.ini";
   wchar_t value[MAX_PATH];
-  GetPrivateProfileStringW(L"mhr", L"mod", L"", value, MAX_PATH, ini.c_str());
+  GetPrivateProfileStringW(L"hot-reload", L"mod", L"", value, MAX_PATH, ini.c_str());
   if (*value) config.mod = (self_dir / value).lexically_normal();
-  config.port = static_cast<int>(GetPrivateProfileIntW(L"mhr", L"port", config.port, ini.c_str()));
-  config.watch = GetPrivateProfileIntW(L"mhr", L"watch", 1, ini.c_str()) != 0;
+  config.port =
+      static_cast<int>(GetPrivateProfileIntW(L"hot-reload", L"port", config.port, ini.c_str()));
+  config.watch = GetPrivateProfileIntW(L"hot-reload", L"watch", 1, ini.c_str()) != 0;
   if (!fs::exists(ini)) logf("WARN", "no %s: using defaults", narrow(ini).c_str());
 }
 
@@ -470,7 +471,7 @@ DWORD WINAPI start(LPVOID) {
   self_dir = self_path.parent_path();
   log_file = _wfsopen((self_dir / self_path.stem()).concat(L".log").c_str(), L"w", _SH_DENYWR);
 
-  logf("INFO", "mod-hot-reload host " MHR_VERSION " in pid %lu", GetCurrentProcessId());
+  logf("INFO", "hot-reload host " GML_VERSION " in pid %lu", GetCurrentProcessId());
   read_config();
   if (MH_Initialize() != MH_OK) return logf("ERROR", "MinHook failed to initialize"), 0;
   load();

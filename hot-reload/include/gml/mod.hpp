@@ -1,4 +1,4 @@
-// C++ conveniences over mhr/mod.h. Header-only; the ABI is still the C one.
+// C++ conveniences over gml/mod.h. Header-only; the ABI is still the C one.
 #pragma once
 
 #include <cstdarg>
@@ -8,27 +8,27 @@
 #include "mod.h"
 
 // Define a mod's entry points:
-//   MHR_MOD(on_init, on_shutdown)
-// with  bool on_init(mhr::Host& host)  and  void on_shutdown().
-#define MHR_MOD(init_fn, shutdown_fn)                           \
-  extern "C" MHR_EXPORT int mhr_mod_init(const mhr_host* raw) { \
-    if (!raw || raw->abi_version != MHR_ABI_VERSION) return -1; \
-    ::mhr::detail::instance = ::mhr::Host(*raw);                \
-    return init_fn(::mhr::host()) ? 0 : 1;                      \
-  }                                                             \
-  extern "C" MHR_EXPORT void mhr_mod_shutdown(void) { shutdown_fn(); }
+//   GML_MOD(on_init, on_shutdown)
+// with  bool on_init(gml::mod::Host& host)  and  void on_shutdown().
+#define GML_MOD(init_fn, shutdown_fn)                                   \
+  extern "C" GML_MOD_EXPORT int gml_mod_init(const gml_mod_host* raw) { \
+    if (!raw || raw->abi_version != GML_MOD_ABI_VERSION) return -1;     \
+    ::gml::mod::detail::instance = ::gml::mod::Host(*raw);              \
+    return init_fn(::gml::mod::host()) ? 0 : 1;                         \
+  }                                                                     \
+  extern "C" GML_MOD_EXPORT void gml_mod_shutdown(void) { shutdown_fn(); }
 
-namespace mhr {
+namespace gml::mod {
 
 class Host {
  public:
   Host() = default;
-  explicit Host(const mhr_host& raw) : raw_(raw) {}
+  explicit Host(const gml_mod_host& raw) : raw_(raw) {}
 
   // Reloads so far: 0 on the first load.
   unsigned generation() const { return raw_.generation; }
 
-  void log(mhr_log_level level, const char* format, ...) const {
+  void log(gml_mod_log_level level, const char* format, ...) const {
     va_list args;
     va_start(args, format);
     vlog(level, format, args);
@@ -37,13 +37,13 @@ class Host {
   void info(const char* format, ...) const {
     va_list args;
     va_start(args, format);
-    vlog(MHR_LOG_INFO, format, args);
+    vlog(GML_MOD_LOG_INFO, format, args);
     va_end(args);
   }
   void error(const char* format, ...) const {
     va_list args;
     va_start(args, format);
-    vlog(MHR_LOG_ERROR, format, args);
+    vlog(GML_MOD_LOG_ERROR, format, args);
     va_end(args);
   }
 
@@ -64,16 +64,16 @@ class Host {
     return static_cast<T*>(raw_.state(raw_.ctx, name, sizeof(T)));
   }
 
-  const mhr_host& raw() const { return raw_; }
+  const gml_mod_host& raw() const { return raw_; }
 
  private:
-  void vlog(mhr_log_level level, const char* format, va_list args) const {
+  void vlog(gml_mod_log_level level, const char* format, va_list args) const {
     char line[1024];
     std::vsnprintf(line, sizeof line, format, args);
     raw_.log(raw_.ctx, level, line);
   }
 
-  mhr_host raw_{};
+  gml_mod_host raw_{};
 };
 
 namespace detail {
@@ -83,4 +83,4 @@ inline Host instance;
 // The host the mod was started with (valid between init and shutdown).
 inline Host& host() { return detail::instance; }
 
-}  // namespace mhr
+}  // namespace gml::mod

@@ -1,15 +1,15 @@
 /*
- * mod-hot-reload: the contract between a mod DLL and whatever loads it.
+ * hot-reload: the contract between a mod DLL and whatever loads it.
  *
- * A mod exports mhr_mod_init and mhr_mod_shutdown. The loader passes mhr_mod_init a host:
+ * A mod exports gml_mod_init and gml_mod_shutdown. The loader passes gml_mod_init a host:
  * logging, hooks and memory that survives reloads. During development that loader is
- * mhr-host.dll, which can unload and reload the mod while the game runs; a release can load the
- * same mod with any loader that provides these functions.
+ * hot-reload-host.dll, which can unload and reload the mod while the game runs; a release can load
+ * the same mod with any loader that provides these functions.
  *
  * Plain C, so any compiler or language that can export C functions can implement either side.
  */
-#ifndef MHR_MOD_H
-#define MHR_MOD_H
+#ifndef GML_MOD_H
+#define GML_MOD_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,22 +18,22 @@
 extern "C" {
 #endif
 
-/* Bumped on any incompatible change to mhr_host. */
-#define MHR_ABI_VERSION 1
+/* Bumped on any incompatible change to gml_mod_host. */
+#define GML_MOD_ABI_VERSION 1
 
-typedef enum mhr_log_level {
-  MHR_LOG_DEBUG = 0,
-  MHR_LOG_INFO = 1,
-  MHR_LOG_WARN = 2,
-  MHR_LOG_ERROR = 3,
-} mhr_log_level;
+typedef enum gml_mod_log_level {
+  GML_MOD_LOG_DEBUG = 0,
+  GML_MOD_LOG_INFO = 1,
+  GML_MOD_LOG_WARN = 2,
+  GML_MOD_LOG_ERROR = 3,
+} gml_mod_log_level;
 
-typedef struct mhr_host {
-  uint32_t abi_version; /* MHR_ABI_VERSION of the host */
+typedef struct gml_mod_host {
+  uint32_t abi_version; /* GML_MOD_ABI_VERSION of the host */
   uint32_t generation;  /* 0 on the first load, +1 for every reload */
   void* ctx;            /* pass to every function below */
 
-  void (*log)(void* ctx, mhr_log_level level, const char* message);
+  void (*log)(void* ctx, gml_mod_log_level level, const char* message);
 
   /* Install a hook: calls to target go to detour; *original receives a function that runs the
    * original code. The host owns every hook and removes those still installed when the mod is
@@ -46,25 +46,25 @@ typedef struct mhr_host {
    * later call with the same name and size. NULL if the size differs from the first call. Never
    * store pointers into the mod's own code or data here: those change on reload. */
   void* (*state)(void* ctx, const char* name, size_t size);
-} mhr_host;
+} gml_mod_host;
 
-/* What the mod exports. mhr_mod_init returns 0 if the mod started. mhr_mod_shutdown must stop
+/* What the mod exports. gml_mod_init returns 0 if the mod started. gml_mod_shutdown must stop
  * the mod's threads and undo what it did outside the host (memory it patched by hand, objects it
  * created in the game); the host removes the mod's hooks after it returns. */
-typedef int (*mhr_mod_init_fn)(const mhr_host* host);
-typedef void (*mhr_mod_shutdown_fn)(void);
+typedef int (*gml_mod_init_fn)(const gml_mod_host* host);
+typedef void (*gml_mod_shutdown_fn)(void);
 
-#define MHR_MOD_INIT_NAME "mhr_mod_init"
-#define MHR_MOD_SHUTDOWN_NAME "mhr_mod_shutdown"
+#define GML_MOD_INIT_NAME "gml_mod_init"
+#define GML_MOD_SHUTDOWN_NAME "gml_mod_shutdown"
 
 #if defined(_WIN32)
-#define MHR_EXPORT __declspec(dllexport)
+#define GML_MOD_EXPORT __declspec(dllexport)
 #else
-#define MHR_EXPORT __attribute__((visibility("default")))
+#define GML_MOD_EXPORT __attribute__((visibility("default")))
 #endif
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* MHR_MOD_H */
+#endif /* GML_MOD_H */

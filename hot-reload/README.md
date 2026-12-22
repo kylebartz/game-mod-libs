@@ -2,7 +2,7 @@
 
 Reload a mod DLL inside a running game, without restarting the game.
 
-A small host DLL (`mhr-host.dll`) goes into the game through whatever DLL loader you already use
+A small host DLL (`hot-reload-host.dll`) goes into the game through whatever DLL loader you already use
 (Ultimate ASI Loader, a proxy DLL, an injector). It loads your mod, and reloads it when the mod
 file changes or when told to over a localhost port. Edit, build, and the running game picks up
 the new code in a second or two.
@@ -16,29 +16,29 @@ code. So the host, not the mod, owns what outlives a call into the mod:
 
 ## The contract
 
-A mod is a DLL that exports two functions (`include/mhr/mod.h`, plain C):
+A mod is a DLL that exports two functions (`include/gml/mod.h`, plain C):
 
 ```c
-int  mhr_mod_init(const mhr_host *host);  /* 0: started */
-void mhr_mod_shutdown(void);              /* stop threads, undo what the host doesn't own */
+int  gml_mod_init(const gml_mod_host *host);  /* 0: started */
+void gml_mod_shutdown(void);              /* stop threads, undo what the host doesn't own */
 ```
 
-In C++, `include/mhr/mod.hpp` wraps it:
+In C++, `include/gml/mod.hpp` wraps it:
 
 ```cpp
-#include <mhr/mod.hpp>
+#include <gml/mod.hpp>
 
-bool on_init(mhr::Host& host) {
+bool on_init(gml::mod::Host& host) {
   host.info("loaded, generation %u", host.generation());
   return host.hook(target, &my_detour, &original);
 }
 void on_shutdown() {}
 
-MHR_MOD(on_init, on_shutdown)
+GML_MOD(on_init, on_shutdown)
 ```
 
 The contract doesn't depend on the host: a release build of the mod can be started by any loader
-that provides `mhr_host`'s functions, without hot reload.
+that provides `gml_mod_host`'s functions, without hot reload.
 
 ## Using it in a project
 
@@ -46,20 +46,20 @@ With [game-mod-libs](../README.md) fetched (`GML_HOT_RELOAD` on):
 
 ```cmake
 add_library(my-mod SHARED mod.cpp)
-target_link_libraries(my-mod PRIVATE mhr::sdk)
+target_link_libraries(my-mod PRIVATE gml::mod)
 
 # development installs only: the host, loading my-mod.dll from the same folder
-mhr_install_host(DESTINATION Game/Binaries/Win64 NAME mhr-host.asi MOD my-mod.dll)
+gml_install_hot_reload_host(DESTINATION Game/Binaries/Win64 NAME hot-reload-host.asi MOD my-mod.dll)
 ```
 
-`NAME mhr-host.asi` suits Ultimate ASI Loader; use whatever name your loader picks up.
+`NAME hot-reload-host.asi` suits Ultimate ASI Loader; use whatever name your loader picks up.
 
 ## Configuration
 
-`mhr-host.ini`, next to the host:
+`hot-reload-host.ini`, next to the host:
 
 ```ini
-[mhr]
+[hot-reload]
 mod = my-mod.dll ; relative to the host's folder
 port = 27050     ; commands on 127.0.0.1, 0 turns them off
 watch = 1        ; reload when the mod file changes

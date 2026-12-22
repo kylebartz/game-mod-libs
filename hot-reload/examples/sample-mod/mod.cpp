@@ -3,7 +3,7 @@
 // change without restarting it. Counts its calls in state that survives reloads.
 #include <windows.h>
 
-#include <mhr/mod.hpp>
+#include <gml/mod.hpp>
 
 namespace {
 
@@ -20,7 +20,7 @@ int score_detour(int round) {
   return original_score(round) + SAMPLE_BONUS;
 }
 
-bool on_init(mhr::Host& host) {
+bool on_init(gml::mod::Host& host) {
   counters = host.state<Counters>("sample-mod.counters");
   void* target = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(nullptr), "game_score"));
   if (!counters || !target) {
@@ -35,10 +35,10 @@ bool on_init(mhr::Host& host) {
 
 void on_shutdown() {
   // the hook is removed by the host; nothing else to undo
-  mhr::host().info("sample mod (bonus %d) unloading after %ld calls", SAMPLE_BONUS,
-                   counters->calls);
+  gml::mod::host().info("sample mod (bonus %d) unloading after %ld calls", SAMPLE_BONUS,
+                        counters->calls);
 }
 
 }  // namespace
 
-MHR_MOD(on_init, on_shutdown)
+GML_MOD(on_init, on_shutdown)

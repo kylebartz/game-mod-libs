@@ -1,4 +1,4 @@
-// A stand-in game for testing: loads mhr-host.dll the way a DLL loader would, then calls
+// A stand-in game for testing: loads hot-reload-host.dll the way a DLL loader would, then calls
 // game_score() every 100 ms and prints the result. The sample mod hooks game_score.
 //   fake-game [rounds]   (default: run until killed)
 #include <windows.h>
@@ -12,8 +12,8 @@ extern "C" __declspec(dllexport) __declspec(noinline) int game_score(int round) 
 
 int main(int argc, char** argv) {
   long rounds = argc > 1 ? std::strtol(argv[1], nullptr, 10) : -1;
-  if (!LoadLibraryW(L"mhr-host.dll")) {
-    std::printf("cannot load mhr-host.dll (error %lu)\n", GetLastError());
+  if (!LoadLibraryW(L"hot-reload-host.dll")) {
+    std::printf("cannot load hot-reload-host.dll (error %lu)\n", GetLastError());
     return 1;
   }
   // through a volatile pointer, so the compiler can't inline the call the mod hooks

@@ -1,6 +1,6 @@
 # End-to-end test of reloading, run from an installed bin/ folder (cmake --install):
 #   powershell -ExecutionPolicy Bypass -File reload-test.ps1
-# Starts fake-game.exe (which loads mhr-host.dll and through it sample-mod.dll, bonus 1), then
+# Starts fake-game.exe (which loads hot-reload-host.dll and through it sample-mod.dll, bonus 1), then
 # checks that replacing the mod file, and the reload/unload/load commands, change what the
 # running game computes, and that the mod's state survives reloads.
 param([int]$Port = 27050, [int]$Timeout = 15)
@@ -35,7 +35,7 @@ function Wait-Bonus([int]$Bonus, [string]$Step) {
 }
 
 $out = Join-Path $PSScriptRoot 'fake-game.out'
-Remove-Item $out, mhr-host.log -ErrorAction SilentlyContinue
+Remove-Item $out, hot-reload-host.log -ErrorAction SilentlyContinue
 Copy-Item sample-mod-1.dll sample-mod.dll -Force
 $game = Start-Process .\fake-game.exe -PassThru -NoNewWindow -RedirectStandardOutput $out
 try {
@@ -61,8 +61,8 @@ try {
   "PASS"
 } catch {
   "FAIL: $_"
-  "--- mhr-host.log"
-  Get-Content mhr-host.log -ErrorAction SilentlyContinue
+  "--- hot-reload-host.log"
+  Get-Content hot-reload-host.log -ErrorAction SilentlyContinue
   exit 1
 } finally {
   if (-not $game.HasExited) { $game.Kill() }
