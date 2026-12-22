@@ -52,6 +52,7 @@ server_pid=
 cleanup() {
   local rc=$?
   if [[ -n $server_pid ]]; then
+    pkill -P "$server_pid" 2>/dev/null || true  # the launcher is a wrapper: end the server too
     kill "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
   fi
