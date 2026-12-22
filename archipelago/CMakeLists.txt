@@ -135,10 +135,26 @@ if(GML_BUILD_EXAMPLES)
   gml_archipelago_warnings(gml-archipelago-unit-tests)
   add_test(NAME gml-archipelago-unit-tests COMMAND gml-archipelago-unit-tests)
 
+  # The client against a scripted fake server in the same process (127.0.0.1 only).
+  add_executable(gml-archipelago-fake-server-tests tests/fake_server.cpp
+    tests/fake_server_test.cpp tests/main.cpp)
+  target_include_directories(gml-archipelago-fake-server-tests PRIVATE
+    ${gml_archipelago_json_SOURCE_DIR}/include)
+  target_link_libraries(gml-archipelago-fake-server-tests PRIVATE gml_archipelago_client
+    gml_archipelago_ixwebsocket)
+  if(WIN32)
+    target_compile_definitions(gml-archipelago-fake-server-tests PRIVATE NOMINMAX)
+    target_link_libraries(gml-archipelago-fake-server-tests PRIVATE psapi)
+  endif()
+  gml_archipelago_warnings(gml-archipelago-fake-server-tests)
+  add_test(NAME gml-archipelago-fake-server-tests COMMAND gml-archipelago-fake-server-tests)
+  set_tests_properties(gml-archipelago-fake-server-tests PROPERTIES TIMEOUT 300)
+
   add_executable(gml-archipelago-smoke tests/smoke.cpp)
   target_link_libraries(gml-archipelago-smoke PRIVATE gml_archipelago_client)
   gml_archipelago_warnings(gml-archipelago-smoke)
 
-  install(TARGETS gml-archipelago-unit-tests gml-archipelago-smoke RUNTIME DESTINATION bin)
+  install(TARGETS gml-archipelago-unit-tests gml-archipelago-fake-server-tests gml-archipelago-smoke
+    RUNTIME DESTINATION bin)
   install(PROGRAMS tests/smoke-test.sh DESTINATION bin)
 endif()

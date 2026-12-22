@@ -83,6 +83,15 @@ save.archipelago = client.binding().encode();
 The core is portable, so its tests run on Linux: `cmake --workflow --preset native` (in the Nix
 dev shell) builds everything natively and runs the unit tests.
 
+`gml-archipelago-fake-server-tests` (in CTest too, on Linux and Windows) runs the client against
+a scripted fake server in the same process (`tests/fake_server.hpp`: IXWebSocket's server side,
+plain `ws://` on 127.0.0.1, an ephemeral port), for what a real server can't be made to do on
+demand: server rollbacks and re-syncs (matched by identity; unavailable without the item list
+cache; waiting for the readiness probe), connections dropped mid-items, between a check and its
+answer, during connect and while a bind is proposed, sends racing a closing socket, a backlog of
+10,000 items (it prints timings and memory), malformed and out-of-order packets, and binding to
+another seed or slot. Give test names (or parts of them) as arguments to run only those.
+
 `tests/smoke-test.sh` (installed to `build/native/stage/bin`) runs a stand-in game
 (`gml-archipelago-smoke`) against a real Archipelago server on localhost: binding new saves
 (connected first, or played offline first; confirmed and declined), held items, own-world grants

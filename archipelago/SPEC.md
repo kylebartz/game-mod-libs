@@ -316,7 +316,9 @@ entries this save has handled.
   fingerprint, the server rolled back. It then emits `event::ServerRollback` once (the save's N,
   the server's count, and whether a re-sync is possible), and `server_rollback()` is
   true. While it lasts, **no items are given to the save**: no server entries, no retries, no
-  pickup grants. Checks are still logged and sent.
+  pickup grants. Checks are still logged and sent. The list that comes with `Connected` is taken
+  as the whole list (MultiServer sends both in one message); a server that sent it later would
+  show a rollback until a full list arrives, which the re-sync probe's `Sync` asks for at once.
 - **Clearing it by restoring:** when the host restores the latest save and the game reconnects,
   the list matches the fingerprint again; the library emits `event::ServerRollbackResolved`
   (`by_resync = false`) and items flow as before. Nothing else is needed.
