@@ -249,6 +249,16 @@ entries this save has handled.
   pickups list holds the kept entries and the old pickups the server doesn't have yet. The "to
   grant" items are then delivered through the normal path, as Retry batches. A re-sync emits
   `event::ServerRollbackResolved` (`by_resync = true`).
+- **Readiness:** a re-sync is only meaningful once the server has processed the checks the
+  client resent on connect, or their items would look missing. The library knows when that is,
+  without timers: during a rollback, after each resend of the log it sends `Sync` and then a
+  `Get` probe. MultiServer (0.6.8) handles one client's packets in order; it answers `Sync`
+  with the whole list as it stands after the resent `LocationChecks`, and sends that reply before
+  it answers the `Get` (the `ReceivedItems` that `LocationChecks` itself triggers is sent from a
+  separate task, so its order against later replies isn't guaranteed; the `Sync` reply makes that
+  harmless). When the probe's `Retrieved` comes back, the list is complete: the library emits
+  `event::ResyncReady`. Before that, `preview_resync()` reports `NotReady`, and `resync()` does
+  nothing. A new connection or resend starts over.
 - The old applied prefix comes from the item list cache: whichever file (current or old) has N
   entries whose fingerprint matches the save. If none does (missing, damaged, or cut short
   before N), the preview's status is `Unavailable`, and only the message remains.
@@ -452,7 +462,8 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
   true (from `event::ServerRollback` until `event::ServerRollbackResolved`), with the event's
   message or its own wording of it, so that items not arriving never looks like a bug.
 - It **MAY** offer a re-sync. How to surface it, and whether to offer it at all, is the mod's
-  decision. If it does, it **SHOULD** show `preview_resync()` first (what will be granted, what
+  decision. It **SHOULD** offer it only after `event::ResyncReady`, and **MUST NOT** wait
+  on a timer instead. If it does, it **SHOULD** show `preview_resync()` first (what will be granted, what
   is kept, and the unmatched counts), and recommend asking the host to restore the latest save
   instead, since that loses nothing.
 - After `resync()`, it **MUST** store `client.binding()` with the next save, like after any item.

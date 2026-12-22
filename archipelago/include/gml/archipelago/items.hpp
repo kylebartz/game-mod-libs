@@ -80,6 +80,8 @@ struct ResyncPreview {
     NotNeeded,    // the server's list matches the save
     Available,    // a re-sync can be done; see below
     Unavailable,  // the list the save was built from isn't on disk (missing or damaged)
+    NotReady,     // the server hasn't confirmed it has processed the resent checks yet: wait for
+                  // event::ResyncReady
   };
   struct Count {
     int64_t item = 0;

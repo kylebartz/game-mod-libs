@@ -178,6 +178,13 @@ struct Client::Impl {
   std::set<std::pair<std::string, int>> declined;  // binds the player declined this run
   bool mismatch_reported = false;
   bool rollback_reported = false;  // event::ServerRollback emitted, not resolved yet
+  // Re-sync readiness. Every resend of the log starts a new round; during a rollback the I/O
+  // thread then sends Sync and a Get probe. MultiServer handles a client's packets in order and
+  // answers Sync with the whole list as it is after the resent LocationChecks, sent before the
+  // probe's Retrieved: so once the probe comes back, the list holds every resent check's item.
+  uint64_t resend_round = 0;
+  uint64_t probed_round = 0;  // the round the last probe was sent for (0: none)
+  bool resync_ready = false;
   size_t announced_pending = 0;
 
   // --- I/O thread only ---
@@ -274,6 +281,12 @@ struct Client::Impl {
 
   ResyncPlan plan() const {
     if (save != Save::Bound || !tracker.ledger().live() || !tracker.rolled_back()) return {};
+    if (!resync_ready) {
+      ResyncPlan p;
+      p.preview.status = ResyncPreview::Status::NotReady;
+      p.preview.reason = "waiting for the server to process the resent checks";
+      return p;
+    }
     auto old = old_list();
     return plan_resync(binding(), old ? std::span<const Item>(*old) : std::span<const Item>(),
                        tracker.ledger().items());
@@ -448,6 +461,14 @@ struct Client::Impl {
         announce_items();
         cache_session_items();
       }
+      if (rollback_reported && slot_connected && ap && probed_round != resend_round) {
+        probed_round = resend_round;
+        resync_ready = false;
+        // Sends only (no handler runs), so holding m is fine.
+        ap->Sync();
+        ap->Get({"gml_archipelago_probe"},
+                json{{"gml_archipelago_probe", static_cast<int64_t>(probed_round)}});
+      }
     }
     ap.reset();
   }
@@ -492,10 +513,26 @@ struct Client::Impl {
         [this](const std::list<APClient::NetworkItem>& items) { on_scouted(items); });
     ap->set_print_json_handler([this](const APClient::PrintJSONArgs& args) { on_print(args); });
     ap->set_bounced_handler([this](const json& packet) { on_bounced(packet); });
+    ap->set_retrieved_handler(
+        [this](const std::map<std::string, json>&, const json& message) { on_retrieved(message); });
+  }
+
+  void on_retrieved(const json& message) {
+    auto probe = message.find("gml_archipelago_probe");
+    if (probe == message.end() || !probe->is_number_integer()) return;
+    std::lock_guard lock(m);
+    if (probe->get<int64_t>() != static_cast<int64_t>(probed_round) ||
+        probed_round != resend_round || resync_ready || !rollback_reported) {
+      return;  // a stale probe, or nothing to wait for
+    }
+    resync_ready = true;
+    emit(event::ResyncReady{plan().preview.status == ResyncPreview::Status::Available});
   }
 
   void on_disconnected() {
     std::lock_guard lock(m);
+    resync_ready = false;
+    probed_round = 0;
     bool was = slot_connected;
     slot_connected = false;
     if (state != ConnectionState::Refused) state = ConnectionState::Disconnected;
@@ -582,6 +619,8 @@ struct Client::Impl {
       if (!active()) return;
       ids = valid_ids(log.checks());
       goal = log.has_goal();
+      ++resend_round;  // a rollback's re-sync waits for the server to process these
+      resync_ready = false;
     }
     if (!ids.empty()) ap->LocationChecks(ids);
     if (goal) ap->StatusUpdate(APClient::ClientStatus::GOAL);

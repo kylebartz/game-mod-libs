@@ -10,8 +10,8 @@
 //
 // --hold n: the first n new items can't be applied (held, temporary); they come back next
 // session. --lookup: prints what the missing locations hold (works offline from the cache).
-// --resync: on a server rollback, previews a re-sync (once the checks have been sent again) and
-// does it.
+// --resync: on a server rollback, previews a re-sync once the library says it is ready
+// (event::ResyncReady), and does it.
 // Prints one line per event and a summary; the script greps them.
 #include <gml/archipelago/client.hpp>
 
@@ -136,8 +136,8 @@ int main(int argc, char** argv) {
   gml::archipelago::Client client(cfg);
   client.load_save(binding);
 
-  bool connected = false, checked = false, confirmed_ours = false, resynced = false;
-  std::optional<std::chrono::steady_clock::time_point> rollback_at;
+  bool connected = false, checked = false, confirmed_ours = false, resynced = false,
+       resync_ready = false;
   int64_t our_check = -1;
   size_t applied = 0, held = 0;
   size_t apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
@@ -188,7 +188,9 @@ int main(int argc, char** argv) {
                   static_cast<long long>(e.save_items), static_cast<long long>(e.server_items),
                   e.resync_available ? "available" : "unavailable", client.pending_count(),
                   e.message.c_str());
-              rollback_at = std::chrono::steady_clock::now();
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::ResyncReady>) {
+              std::printf("event: resync ready (%s)\n", e.available ? "available" : "unavailable");
+              resync_ready = true;
             } else if constexpr (std::is_same_v<T,
                                                 gml::archipelago::event::ServerRollbackResolved>) {
               std::printf("event: server rollback resolved (%s)\n",
@@ -217,11 +219,10 @@ int main(int argc, char** argv) {
           },
           ev);
     }
-    if (args.resync && rollback_at && !resynced &&
-        std::chrono::steady_clock::now() - *rollback_at > std::chrono::seconds(2)) {
+    if (args.resync && resync_ready && !resynced) {
       resynced = true;
       auto print = [](const char* what, const gml::archipelago::ResyncPreview& p) {
-        const char* status[] = {"not needed", "available", "unavailable"};
+        const char* status[] = {"not needed", "available", "unavailable", "not ready"};
         std::printf("%s: %s, matched %zu, to grant %zu, kept %zu, unmatched %zu\n", what,
                     status[static_cast<int>(p.status)], p.matched.size(), p.to_grant.size(),
                     p.kept.size(), p.unmatched.size());

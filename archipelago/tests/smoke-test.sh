@@ -283,6 +283,7 @@ restore 6 "$work/early.apsave"
 run "resync" --save "$save" --resync --apply all --no-pickup-grants --wait 8
 log=$work/resync.log
 expect "$log" "event: server rollback: save 6 items" "the rollback is detected again"
+expect "$log" "^event: resync ready \(available\)$" "the library says when it is ready"
 expect "$log" "^resync preview: available, matched 4, to grant 1, kept 0, unmatched 1$" \
   "the preview matches the save's items by identity"
 expect "$log" "^  to grant: entry [0-9]+ item [0-9]+ location $check_b " \

@@ -103,6 +103,11 @@ struct ServerRollback {
   bool resync_available = false;  // the old list is on disk, so resync() can work
   std::string message;            // for the player
 };
+// During a rollback: the server has processed every check the client resent, so the items for
+// them are in its list and preview_resync() is meaningful (it reports NotReady before this).
+struct ResyncReady {
+  bool available = false;  // the preview's status is Available
+};
 // The rollback is over: the server's list matches again, or the save was re-synced.
 struct ServerRollbackResolved {
   bool by_resync = false;
@@ -134,7 +139,7 @@ struct Log {
 
 using Event =
     std::variant<event::Connected, event::Disconnected, event::Refused, event::BindProposed,
-                 event::SaveBound, event::BindingProblem, event::ServerRollback,
+                 event::SaveBound, event::BindingProblem, event::ServerRollback, event::ResyncReady,
                  event::ServerRollbackResolved, event::ItemsAvailable, event::ChecksConfirmed,
                  event::PickupsConfirmed, event::Print, event::DeathLink, event::Log>;
 
@@ -189,8 +194,8 @@ class Client {
 
   // After event::ServerRollback: whether it is still on.
   bool server_rollback() const;
-  // What resync() would do now (NotNeeded unless there is a rollback). Reads the old list from
-  // disk.
+  // What resync() would do now (NotNeeded unless there is a rollback, NotReady until
+  // event::ResyncReady). Reads the old list from disk.
   ResyncPreview preview_resync() const;
   // Rebuilds the save against the server's current list and offers the items it doesn't have
   // (as Retry). Returns what it did; nothing changes unless the status is Available. Store
