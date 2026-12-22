@@ -1,0 +1,60 @@
+# Builds with warnings as errors and runs the tests: on Windows with MSVC (unit and fake-server
+# tests, and the hot-reload test), on Linux natively (the same tests, and the smoke test against
+# a real Archipelago server from nixpkgs).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch or pull request makes an older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cache FetchContent downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fetchcontent
+          key: fetchcontent-windows-${{ hashFiles('**/CMakeLists.txt') }}
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - name: Configure
+        run: cmake --preset msvc -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/build/fetchcontent"
+      - name: Build
+        run: cmake --build --preset msvc
+      - name: Unit and fake-server tests
+        run: ctest --preset msvc
+      - name: Hot-reload test
+        run: powershell -ExecutionPolicy Bypass -File build/msvc/stage/bin/reload-test.ps1
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Cache FetchContent downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fetchcontent
+          key: fetchcontent-linux-${{ hashFiles('**/CMakeLists.txt') }}
+      - name: Dev shell (cmake, ninja, Archipelago)
+        run: nix develop .#native -c true
+      - name: Configure
+        run: nix develop .#native -c cmake --preset native -DCMAKE_COMPILE_WARNING_AS_ERROR=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/fetchcontent"
+      - name: Build
+        run: nix develop .#native -c cmake --build --preset native
+      - name: Unit and fake-server tests
+        run: nix develop .#native -c ctest --preset native
+      - name: Smoke test against a real Archipelago server
+        run: nix develop .#native -c build/native/stage/bin/smoke-test.sh

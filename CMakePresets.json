@@ -40,6 +40,7 @@
     { "name": "native", "configurePreset": "native", "targets": ["install"] }
   ],
   "testPresets": [
+    { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true } },
     { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true } }
   ],
   "workflowPresets": [
