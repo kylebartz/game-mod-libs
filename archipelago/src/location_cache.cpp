@@ -8,7 +8,6 @@ namespace gml::archipelago {
 
 namespace {
 constexpr char kMagic[] = "archipelago-locations";
-constexpr char kItemsMagic[] = "archipelago-items";
 
 // Lines 1 and 2 of a cache: "<magic> 1" and "seed <seed> slot <n> count <c>". Returns the count.
 std::optional<size_t> parse_head(const std::vector<std::string_view>& lines, std::string_view magic,
@@ -128,57 +127,6 @@ std::optional<LocationContents> LocationCache::lookup(int64_t location) const {
   auto it = by_location_.find(location);
   if (it == by_location_.end()) return std::nullopt;
   return it->second;
-}
-
-std::string ItemListCache::file_name(std::string_view seed, int slot) {
-  return "items-" + text::file_safe(seed) + "-" + std::to_string(slot) + ".txt";
-}
-
-// archipelago-items 1
-// seed <seed> slot <n> count <entries>
-// <item> <location> <player> <flags>      (line k + 3 is entry k)
-std::string ItemListCache::format(std::string_view seed, int slot, std::span<const Item> items) {
-  std::string out = format_head(kItemsMagic, seed, slot, items.size());
-  out.reserve(out.size() + items.size() * 24);
-  for (const auto& e : items) {
-    out += std::to_string(e.item) + " " + std::to_string(e.location) + " " +
-           std::to_string(e.player) + " " + std::to_string(e.flags) + "\n";
-  }
-  return out;
-}
-
-std::optional<std::vector<Item>> ItemListCache::parse(std::string_view input, std::string_view seed,
-                                                      int slot) {
-  bool ends_with_newline = true;
-  auto lines = text::split_lines(input, ends_with_newline);
-  if (!ends_with_newline || !parse_head(lines, kItemsMagic, seed, slot)) return std::nullopt;
-  std::vector<Item> out;
-  out.reserve(lines.size() - 2);
-  for (size_t i = 2; i < lines.size(); ++i) {
-    auto w = text::split_words(lines[i]);
-    Item e;
-    e.index = static_cast<int64_t>(i - 2);
-    if (w.size() != 4 || !text::parse_int(w[0], e.item) || !text::parse_int(w[1], e.location) ||
-        !text::parse_int(w[2], e.player) || !text::parse_int(w[3], e.flags)) {
-      return std::nullopt;
-    }
-    out.push_back(e);
-  }
-  return out;
-}
-
-std::optional<std::vector<Item>> ItemListCache::load(const std::filesystem::path& path,
-                                                     std::string_view seed, int slot) {
-  auto content = text::read_file(path);
-  if (!content) return std::nullopt;
-  return parse(*content, seed, slot);
-}
-
-bool ItemListCache::store(const std::filesystem::path& path, std::string_view seed, int slot,
-                          std::span<const Item> items, std::string& error) {
-  std::error_code ec;
-  if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-  return text::replace_file(path, format(seed, slot, items), error);
 }
 
 }  // namespace gml::archipelago

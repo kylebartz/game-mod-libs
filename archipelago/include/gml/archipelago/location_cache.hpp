@@ -1,19 +1,15 @@
-// What the server placed at each of a slot's locations, from one LocationScouts at connect, and
-// the slot's item list as last received, kept on disk for offline play. See SPEC.md
-// ("Location contents"). A cache that is damaged (a bad line, a wrong count, another seed or
-// slot) is not used at all.
+// What the server placed at each of a slot's locations, from one LocationScouts at connect,
+// kept on disk for offline play. See SPEC.md ("Location contents"). A cache that is damaged (a
+// bad line, a wrong count, another seed or slot) is not used at all.
 #pragma once
 
 #include <cstdint>
 #include <filesystem>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
-
-#include "gml/archipelago/items.hpp"
 
 namespace gml::archipelago {
 
@@ -55,18 +51,6 @@ class LocationCache {
   std::string seed_;
   int slot_ = -1;
   std::unordered_map<int64_t, LocationContents> by_location_;
-};
-
-// The slot's item list (ReceivedItems) as last received: items-<seed>-<slot>.txt.
-struct ItemListCache {
-  static std::string file_name(std::string_view seed, int slot);
-  static std::string format(std::string_view seed, int slot, std::span<const Item> items);
-  static std::optional<std::vector<Item>> parse(std::string_view text, std::string_view seed,
-                                                int slot);
-  static std::optional<std::vector<Item>> load(const std::filesystem::path& path,
-                                               std::string_view seed, int slot);
-  static bool store(const std::filesystem::path& path, std::string_view seed, int slot,
-                    std::span<const Item> items, std::string& error);
 };
 
 }  // namespace gml::archipelago

@@ -160,9 +160,10 @@ struct Client::Impl {
   LocationCache locations;
   std::string locations_seed;
   int locations_slot = -1;
-  ItemLedger session_items;  // the connected slot's list; the tracker's copy only if it is the
-                             // save's slot (else the save's cached list)
-  std::pair<uint64_t, size_t> items_cached{~0ull, 0};  // what items-<seed>-<slot>.txt holds
+  ItemLedger session_items;   // the connected slot's list; the tracker's copy only if it is the
+                              // save's slot (else the save's cached list)
+  ItemListCache items_cache;  // the session's list on disk (append-only)
+  std::pair<uint64_t, size_t> items_cached{~0ull, 0};  // the list items_cache was updated with
 
   // The current (or last) slot session, and what it learned.
   bool slot_connected = false;
@@ -252,14 +253,9 @@ struct Client::Impl {
       return;
     }
     const auto& b = binding();
-    auto path = cfg.cache_dir / ItemListCache::file_name(b.seed, b.slot);
-    if (auto items = ItemListCache::load(path, b.seed, b.slot)) {
+    if (auto items = ItemListCache::load(cfg.cache_dir, b.seed, b.slot)) {
       tracker.use_cached_list(std::move(*items));
     } else {
-      std::error_code ec;
-      if (std::filesystem::exists(path, ec)) {
-        log_event(Level::Warning, path.string() + " is damaged and is not used");
-      }
       tracker.reset_session();
     }
   }
@@ -270,11 +266,9 @@ struct Client::Impl {
     std::pair<uint64_t, size_t> now{session_items.generation(), session_items.items().size()};
     if (now == items_cached) return;
     items_cached = now;
-    std::string error;
-    if (!ItemListCache::store(cfg.cache_dir / ItemListCache::file_name(session_seed, session_slot),
-                              session_seed, session_slot, session_items.items(), error)) {
-      log_event(Level::Warning, error);
-    }
+    if (!items_cache.is_open()) items_cache.open(cfg.cache_dir, session_seed, session_slot);
+    items_cache.update(session_items.items());
+    for (auto& w : items_cache.take_warnings()) log_event(Level::Warning, std::move(w));
   }
 
   // An own-world item at a checked location is offered at once (see Config).
@@ -531,6 +525,8 @@ struct Client::Impl {
       int slot = ap->get_player_number();
       if (seed != session_seed || slot != session_slot) {  // another room or slot
         session_items.reset();
+        items_cache = ItemListCache();
+        items_cached = {~0ull, 0};
         scouted_session = false;
         server_checked.clear();
         mismatch_reported = rollback_reported = false;

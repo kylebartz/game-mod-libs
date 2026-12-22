@@ -21,7 +21,8 @@ function(gml_archipelago_quiet target)
 endfunction()
 
 # --- the core: check log, save binding, item ledger (no dependencies) ---
-add_library(gml_archipelago_core STATIC src/check_log.cpp src/items.cpp src/location_cache.cpp src/text.cpp)
+add_library(gml_archipelago_core STATIC src/check_log.cpp src/item_list_cache.cpp src/items.cpp
+                                       src/location_cache.cpp src/text.cpp)
 add_library(gml::archipelago-core ALIAS gml_archipelago_core)
 target_include_directories(gml_archipelago_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(gml_archipelago_core PUBLIC cxx_std_20)
@@ -122,7 +123,7 @@ gml_archipelago_warnings(gml_archipelago_client)
 
 if(GML_BUILD_EXAMPLES)
   add_executable(gml-archipelago-unit-tests tests/check_log_test.cpp tests/items_test.cpp
-    tests/location_cache_test.cpp tests/main.cpp)
+    tests/item_list_cache_test.cpp tests/location_cache_test.cpp tests/main.cpp)
   target_link_libraries(gml-archipelago-unit-tests PRIVATE gml_archipelago_core)
   gml_archipelago_warnings(gml-archipelago-unit-tests)
   add_test(NAME gml-archipelago-unit-tests COMMAND gml-archipelago-unit-tests)

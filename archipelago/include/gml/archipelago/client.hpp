@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "check_log.hpp"
+#include "item_list_cache.hpp"
 #include "items.hpp"
 #include "location_cache.hpp"
 

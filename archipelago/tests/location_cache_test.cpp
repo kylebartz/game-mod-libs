@@ -6,7 +6,6 @@
 
 #include "check.hpp"
 
-using gml::archipelago::ItemListCache;
 using gml::archipelago::LocationCache;
 using gml::archipelago::LocationContents;
 
@@ -69,17 +68,4 @@ TEST(location_cache_rejects_a_damaged_file) {
   LocationCache cache;
   CHECK(!cache.load(path, "9", 1) && cache.size() == 0);
   std::filesystem::remove_all(dir);
-}
-
-TEST(item_list_cache_round_trips_and_rejects_damage) {
-  std::vector<gml::archipelago::Item> items{
-      {0, 5, -2, 0, 0}, {1, 5, -2, 0, 0}, {2, 77, 1234, 3, 1}};
-  auto text = ItemListCache::format("seed x", 2, items);
-  auto back = ItemListCache::parse(text, "seed x", 2);
-  CHECK(back && back->size() == 3 && (*back)[1].index == 1 && (*back)[1].item == 5 &&
-        (*back)[2].location == 1234 && (*back)[2].player == 3 && (*back)[2].flags == 1);
-  CHECK(!ItemListCache::parse(text, "seed x", 1));
-  CHECK(!ItemListCache::parse(text, "seed y", 2));
-  CHECK(!ItemListCache::parse(text.substr(0, text.size() - 9), "seed x", 2));
-  CHECK(ItemListCache::parse(ItemListCache::format("1", 1, {}), "1", 1)->empty());
 }
