@@ -292,13 +292,25 @@ struct Session::Impl {
         woken = false;
         todo.swap(commands);
       }
-      for (auto& f : todo) f();
+      for (auto& f : todo) run_command(f);
       if (ap) ap->poll();
       flush();
       if (hooks.tick) hooks.tick();
       flush();
     }
     ap.reset();
+  }
+
+  // apclientpp's sends throw when the socket is already closed (WSWRAP_SEND_EXCEPTIONS), which
+  // happens when a command runs after the server dropped the connection but before poll() has
+  // seen the close. The packet is lost like any packet on a dying connection; the close follows,
+  // and the next connection resends what matters (the check log, the goal).
+  void run_command(const std::function<void()>& f) {
+    try {
+      f();
+    } catch (const std::exception& e) {
+      log(Level::Info, std::string("not sent, the connection is closing: ") + e.what());
+    }
   }
 
   void set_state(ConnectionState s) {

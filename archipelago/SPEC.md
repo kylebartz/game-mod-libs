@@ -501,7 +501,9 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
   `Log` for its own notes and apclientpp's. JSON values are JSON text. No callbacks run mod code.
 - **Plain sends:** `location_checks`, `location_scouts` (with `create_as_hint`),
   `status_update`, `say`, `set_tags`, `bounce`, `get`, `set`, `set_notify`, `sync`,
-  `request_data_package`. They are queued for the I/O thread and never wait.
+  `request_data_package`. They are queued for the I/O thread and never wait. One that meets a
+  connection already closing is dropped, like any packet on a dying connection; the next
+  connection resends the check log and the goal.
 - **Names:** from the data packages it has (cached in `data_package_dir`, or fetched on request).
 
 The client builds on it and keeps the parts that need the correctness rules to itself:
