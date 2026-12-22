@@ -6,10 +6,12 @@
 //   <file>
 //             [--apply <n>|all] [--hold <n>] [--check <id>|first-missing] [--goal]
 //             [--bind confirm|decline|auto] [--no-pickup-grants] [--lookup]
-//             [--wait <seconds>] [--until-confirmed] [--budget <n>]
+//             [--resync] [--wait <seconds>] [--until-confirmed] [--budget <n>]
 //
 // --hold n: the first n new items can't be applied (held, temporary); they come back next
 // session. --lookup: prints what the missing locations hold (works offline from the cache).
+// --resync: on a server rollback, previews a re-sync (once the checks have been sent again) and
+// does it.
 // Prints one line per event and a summary; the script greps them.
 #include <gml/archipelago/client.hpp>
 
@@ -29,7 +31,7 @@ namespace {
 
 struct Args {
   std::string server, game, slot, dir, save, apply = "0", check, bind = "confirm";
-  bool goal = false, until_confirmed = false, pickup_grants = true, lookup = false;
+  bool goal = false, until_confirmed = false, pickup_grants = true, lookup = false, resync = false;
   double wait = 5;
   size_t budget = 100, hold = 0;
 };
@@ -71,6 +73,8 @@ Args parse(int argc, char** argv) {
       a.pickup_grants = false;
     else if (k == "--lookup")
       a.lookup = true;
+    else if (k == "--resync")
+      a.resync = true;
     else if (k == "--wait")
       a.wait = std::stod(value());
     else if (k == "--until-confirmed")
@@ -132,7 +136,8 @@ int main(int argc, char** argv) {
   gml::archipelago::Client client(cfg);
   client.load_save(binding);
 
-  bool connected = false, checked = false, confirmed_ours = false;
+  bool connected = false, checked = false, confirmed_ours = false, resynced = false;
+  std::optional<std::chrono::steady_clock::time_point> rollback_at;
   int64_t our_check = -1;
   size_t applied = 0, held = 0;
   size_t apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
@@ -176,6 +181,18 @@ int main(int argc, char** argv) {
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::SaveBound>) {
               std::printf("event: save bound, %zu checks merged: %s\n", e.merged_checks,
                           e.binding.encode().c_str());
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::ServerRollback>) {
+              std::printf(
+                  "event: server rollback: save %lld items, server %lld, re-sync %s, "
+                  "pending items %zu: %s\n",
+                  static_cast<long long>(e.save_items), static_cast<long long>(e.server_items),
+                  e.resync_available ? "available" : "unavailable", client.pending_count(),
+                  e.message.c_str());
+              rollback_at = std::chrono::steady_clock::now();
+            } else if constexpr (std::is_same_v<T,
+                                                gml::archipelago::event::ServerRollbackResolved>) {
+              std::printf("event: server rollback resolved (%s)\n",
+                          e.by_resync ? "re-synced" : "the server matches again");
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::BindingProblem>) {
               std::printf("event: binding problem %d: %s\n", static_cast<int>(e.kind),
                           e.message.c_str());
@@ -199,6 +216,29 @@ int main(int argc, char** argv) {
             }
           },
           ev);
+    }
+    if (args.resync && rollback_at && !resynced &&
+        std::chrono::steady_clock::now() - *rollback_at > std::chrono::seconds(2)) {
+      resynced = true;
+      auto print = [](const char* what, const gml::archipelago::ResyncPreview& p) {
+        const char* status[] = {"not needed", "available", "unavailable"};
+        std::printf("%s: %s, matched %zu, to grant %zu, kept %zu, unmatched %zu\n", what,
+                    status[static_cast<int>(p.status)], p.matched.size(), p.to_grant.size(),
+                    p.kept.size(), p.unmatched.size());
+        for (const auto& i : p.to_grant) {
+          std::printf("  to grant: entry %lld item %lld location %lld player %d\n",
+                      static_cast<long long>(i.index), static_cast<long long>(i.item),
+                      static_cast<long long>(i.location), i.player);
+        }
+        for (const auto& c : p.unmatched) {
+          std::printf("  unmatched: item %lld, save %lld, server %lld\n",
+                      static_cast<long long>(c.item), static_cast<long long>(c.save),
+                      static_cast<long long>(c.server));
+        }
+        for (const auto& w : p.warnings) std::printf("  warning: %s\n", w.c_str());
+      };
+      print("resync preview", client.preview_resync());
+      print("resync", client.resync());
     }
     // a check first, then the tick's items: an own-world item found now is granted now
     bool late = std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500);

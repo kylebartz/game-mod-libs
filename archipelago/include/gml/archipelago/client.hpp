@@ -88,12 +88,24 @@ struct SaveBound {
 };
 struct BindingProblem {
   enum class Kind {
-    SeedMismatch,      // the server hosts another multiworld
-    SlotMismatch,      // the connection is another slot
-    ServerRolledBack,  // the server's item list is shorter than, or differs from, what this
-                       // save has received: a re-hosted or regenerated room
+    SeedMismatch,  // the server hosts another multiworld
+    SlotMismatch,  // the connection is another slot
   } kind;
   std::string message;  // for the player
+};
+// The server's item list no longer matches what this save has received: its progress went
+// backwards (restored from an older backup, or re-hosted without its save). No items are given
+// to this save until it matches again (the host restores its latest save and the game
+// reconnects) or the mod re-syncs (preview_resync(), resync()). Checks are still logged and sent.
+struct ServerRollback {
+  int64_t save_items = 0;         // entries this save has handled (N)
+  int64_t server_items = 0;       // entries in the server's list now
+  bool resync_available = false;  // the old list is on disk, so resync() can work
+  std::string message;            // for the player
+};
+// The rollback is over: the server's list matches again, or the save was re-synced.
+struct ServerRollbackResolved {
+  bool by_resync = false;
 };
 struct ItemsAvailable {
   size_t count = 0;
@@ -120,10 +132,11 @@ struct Log {
 };
 }  // namespace event
 
-using Event = std::variant<event::Connected, event::Disconnected, event::Refused,
-                           event::BindProposed, event::SaveBound, event::BindingProblem,
-                           event::ItemsAvailable, event::ChecksConfirmed, event::PickupsConfirmed,
-                           event::Print, event::DeathLink, event::Log>;
+using Event =
+    std::variant<event::Connected, event::Disconnected, event::Refused, event::BindProposed,
+                 event::SaveBound, event::BindingProblem, event::ServerRollback,
+                 event::ServerRollbackResolved, event::ItemsAvailable, event::ChecksConfirmed,
+                 event::PickupsConfirmed, event::Print, event::DeathLink, event::Log>;
 
 struct CheckInfo {
   int64_t location = 0;
@@ -173,6 +186,16 @@ class Client {
   // flowing; it is offered again after retry_held() and in the next session.
   bool mark_held(int64_t index, HoldKind kind, std::string reason);
   void retry_held();  // at a safe point the game chooses
+
+  // After event::ServerRollback: whether it is still on.
+  bool server_rollback() const;
+  // What resync() would do now (NotNeeded unless there is a rollback). Reads the old list from
+  // disk.
+  ResyncPreview preview_resync() const;
+  // Rebuilds the save against the server's current list and offers the items it doesn't have
+  // (as Retry). Returns what it did; nothing changes unless the status is Available. Store
+  // client.binding() with the next save.
+  ResyncPreview resync();
   // The game granted a Found item (index -1) from location `location`.
   bool mark_found(int64_t location);
   std::vector<HeldItem> held_items() const;

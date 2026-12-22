@@ -34,9 +34,11 @@ struct HeldEntry {
   std::string reason;  // for the player
 };
 
-// An own-world item the game granted when the player picked it up, before the server sent its
-// entry (see SPEC.md, "Own-world items at pickup").
+// An item the save has ahead of the server's entry for it: an own-world item granted when the
+// player picked it up (see SPEC.md, "Own-world items at pickup"), or one the save kept through a
+// re-sync. When the server's entry with this (player, location) comes, it is applied silently.
 struct PickupGrant {
+  int player = 0;  // the slot that found it
   int64_t location = 0;
   int64_t item = 0;
 };
@@ -50,7 +52,7 @@ struct SaveBinding {
   int64_t applied_count = 0;    // N: entries [0, N) are received, except the held ones
   std::vector<HeldEntry> held;  // entries below N not applied yet, in index order
   uint64_t fingerprint = 0;     // of entries [0, N) (item, location, player): detects another list
-  std::vector<PickupGrant> pickups;  // granted at pickup, the server's entry not applied yet
+  std::vector<PickupGrant> pickups;  // granted ahead of the server's entry, not applied yet
 
   bool bound() const { return !seed.empty(); }
   // received(k) = k < N && k not held
@@ -58,7 +60,7 @@ struct SaveBinding {
 
   // A new, unbound save with a random save_id.
   static SaveBinding create();
-  bool picked_up(int64_t location) const;
+  bool picked_up(int player, int64_t location) const;
   // One line of text: "archipelago-save 1 id ... applied ... fp ... slot ... seed ... held ...
   // pickups ... name ...".
   std::string encode() const;
@@ -67,6 +69,43 @@ struct SaveBinding {
 
 // The fingerprint after appending `item` to a prefix with fingerprint `fp`.
 uint64_t fingerprint_step(uint64_t fp, const Item& item);
+uint64_t fingerprint(std::span<const Item> items);
+
+// Re-syncing a save with a server whose list no longer matches it (SPEC.md, "Server
+// rollback"). Entries are matched by Archipelago identity, (finding player, location), which is
+// unique for real locations (> 0). Special locations (starting inventory, cheats) can't be
+// matched and are only counted per item.
+struct ResyncPreview {
+  enum class Status {
+    NotNeeded,    // the server's list matches the save
+    Available,    // a re-sync can be done; see below
+    Unavailable,  // the list the save was built from isn't on disk (missing or damaged)
+  };
+  struct Count {
+    int64_t item = 0;
+    int64_t save = 0;    // applied by the save, from special locations
+    int64_t server = 0;  // in the server's list, from special locations (except those given
+                         // again because the save held one like it)
+  };
+  Status status = Status::NotNeeded;
+  std::string reason;                 // why it is unavailable
+  std::vector<Item> matched;          // server entries the save has already applied
+  std::vector<Item> to_grant;         // server entries the save doesn't have: delivered as Retry
+  std::vector<Item> kept;             // applied by the save, not on the server (yet): kept, and
+                                      // applied silently when the server sends them again
+  std::vector<Count> unmatched;       // special-location items whose counts differ: reported only
+  std::vector<std::string> warnings;  // the same identity with another item, ...
+};
+
+struct ResyncPlan {
+  ResyncPreview preview;
+  SaveBinding binding;  // the save rebuilt against the server's list (if Available)
+};
+
+// `old_list`: the list the save was built from (its first N entries must match the save's
+// fingerprint, else the plan is Unavailable). `server`: the server's current list.
+ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
+                       std::span<const Item> server);
 
 // A run of items handed to the game, all of one kind.
 struct ItemBatch {
@@ -142,11 +181,16 @@ class ItemTracker {
   const ItemLedger& ledger() const { return ledger_; }
 
   Verdict verify() const;
+  // The known list doesn't match the save (Shorter or Different): nothing is offered.
+  bool rolled_back() const {
+    auto v = verify();
+    return v == Verdict::Shorter || v == Verdict::Different;
+  }
 
   // Up to `max` items: own-world finds first (Found), then due held entries (Retry), then new
   // entries from N (CatchUp or Live, never mixed). Server entries need a live list that passes
-  // verify(). Before that, server entries matching pickup grants are applied silently (see
-  // absorbed()).
+  // verify(); a known list that doesn't (a server rollback) stops every item, finds too. Before
+  // that, server entries matching pickup grants are applied silently (see take_absorbed()).
   ItemBatch take(size_t max);
   // Items not offered yet plus due held ones and finds.
   size_t pending() const;

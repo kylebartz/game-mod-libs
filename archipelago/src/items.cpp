@@ -1,6 +1,8 @@
 #include "gml/archipelago/items.hpp"
 
 #include <algorithm>
+#include <deque>
+#include <map>
 #include <random>
 #include <unordered_map>
 
@@ -18,9 +20,9 @@ bool SaveBinding::received(int64_t index) const {
   return true;
 }
 
-bool SaveBinding::picked_up(int64_t location) const {
+bool SaveBinding::picked_up(int player, int64_t location) const {
   for (const auto& p : pickups) {
-    if (p.location == location) return true;
+    if (p.player == player && p.location == location) return true;
   }
   return false;
 }
@@ -46,8 +48,10 @@ std::string SaveBinding::encode() const {
            text::encode(h.reason.empty() ? "-" : h.reason);
   }
   out += " pickups " + std::to_string(pickups.size());
-  for (const auto& p : pickups)
-    out += " " + std::to_string(p.location) + ":" + std::to_string(p.item);
+  for (const auto& p : pickups) {
+    out += " " + std::to_string(p.player) + ":" + std::to_string(p.location) + ":" +
+           std::to_string(p.item);
+  }
   return out + " name " + text::encode(slot_name, true);
 }
 
@@ -94,10 +98,12 @@ std::optional<SaveBinding> SaveBinding::decode(std::string_view line) {
   if (!expect("pickups") || !text::parse_int(next(), count)) return std::nullopt;
   for (size_t k = 0; k < count; ++k) {
     auto word = next();
-    auto colon = word.find(':');
+    auto c1 = word.find(':');
+    auto c2 = c1 == std::string_view::npos ? c1 : word.find(':', c1 + 1);
     PickupGrant p;
-    if (colon == std::string_view::npos || !text::parse_int(word.substr(0, colon), p.location) ||
-        !text::parse_int(word.substr(colon + 1), p.item)) {
+    if (c2 == std::string_view::npos || !text::parse_int(word.substr(0, c1), p.player) ||
+        !text::parse_int(word.substr(c1 + 1, c2 - c1 - 1), p.location) ||
+        !text::parse_int(word.substr(c2 + 1), p.item)) {
       return std::nullopt;
     }
     b.pickups.push_back(p);
@@ -138,6 +144,136 @@ std::vector<std::pair<int64_t, int64_t>> count_by_item(std::span<const Item> ite
     }
   }
   return counts;
+}
+
+uint64_t fingerprint(std::span<const Item> items) {
+  uint64_t fp = 0;
+  for (const auto& i : items) fp = fingerprint_step(fp, i);
+  return fp;
+}
+
+// ---------------------------------------------------------------- re-sync
+
+ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
+                       std::span<const Item> server) {
+  ResyncPlan plan;
+  auto& p = plan.preview;
+  auto n = static_cast<size_t>(save.applied_count);
+  if (n <= server.size() && fingerprint(server.first(n)) == save.fingerprint) {
+    p.status = ResyncPreview::Status::NotNeeded;
+    plan.binding = save;
+    return plan;
+  }
+  if (old_list.size() < n || fingerprint(old_list.first(n)) != save.fingerprint) {
+    p.status = ResyncPreview::Status::Unavailable;
+    p.reason = "the item list this save was built from is not on disk (missing or damaged)";
+    return plan;
+  }
+  p.status = ResyncPreview::Status::Available;
+
+  using Key = std::pair<int, int64_t>;  // (finding player, location)
+  std::map<int64_t, const HeldEntry*> held_by_index;
+  for (const auto& h : save.held) held_by_index[h.index] = &h;
+  std::map<Key, std::deque<Item>> applied;     // real locations the save applied
+  std::map<Key, const HeldEntry*> held;        // real locations the save holds
+  std::map<int64_t, int64_t> special_applied;  // per item
+  std::map<int64_t, std::deque<const HeldEntry*>> special_held;
+  for (size_t k = 0; k < n; ++k) {
+    const auto& e = old_list[k];
+    auto h = held_by_index.find(static_cast<int64_t>(k));
+    bool is_held = h != held_by_index.end();
+    if (e.location > 0) {
+      if (is_held) {
+        held[{e.player, e.location}] = h->second;
+      } else {
+        applied[{e.player, e.location}].push_back(e);
+      }
+    } else if (is_held) {
+      special_held[e.item].push_back(h->second);
+    } else {
+      ++special_applied[e.item];
+    }
+  }
+  std::map<Key, PickupGrant> ahead;
+  for (const auto& g : save.pickups) ahead[{g.player, g.location}] = g;
+
+  SaveBinding& b = plan.binding;
+  b = save;
+  b.held.clear();
+  b.pickups.clear();
+  std::map<int64_t, int64_t> special_used, special_server;
+  auto grant = [&](const Item& e, const HeldEntry* was) {
+    p.to_grant.push_back(e);
+    HeldEntry h{e.index, HoldKind::Temporary, "re-sync after a server rollback"};
+    if (was) h = {e.index, was->kind, was->reason};
+    b.held.push_back(std::move(h));
+  };
+  auto other_item = [&](const Item& e, int64_t had) {
+    p.warnings.push_back("location " + std::to_string(e.location) + " of player " +
+                         std::to_string(e.player) + " now holds item " + std::to_string(e.item) +
+                         ", but the save has item " + std::to_string(had) + " from it; the " +
+                         "server's item is given too");
+  };
+  for (const auto& e : server) {
+    if (e.location <= 0) {
+      auto& used = special_used[e.item];
+      auto& waiting = special_held[e.item];
+      if (used < special_applied[e.item]) {
+        ++used;  // counted as the same one
+        ++special_server[e.item];
+      } else if (!waiting.empty()) {
+        grant(e, waiting.front());  // the save held one like it: it still gets it
+        waiting.pop_front();
+      } else {
+        ++special_server[e.item];
+      }
+      // else: more than the save had; reported in `unmatched`, never guessed at
+      continue;
+    }
+    Key key{e.player, e.location};
+    if (auto a = applied.find(key); a != applied.end() && !a->second.empty()) {
+      auto had = a->second.front();
+      a->second.pop_front();
+      if (had.item == e.item) {
+        p.matched.push_back(e);
+      } else {
+        other_item(e, had.item);
+        grant(e, nullptr);
+      }
+    } else if (auto g = ahead.find(key); g != ahead.end()) {
+      auto had = g->second.item;
+      ahead.erase(g);
+      if (had == e.item) {
+        p.matched.push_back(e);
+      } else {
+        other_item(e, had);
+        grant(e, nullptr);
+      }
+    } else {
+      auto h = held.find(key);
+      grant(e, h == held.end() ? nullptr : h->second);
+      if (h != held.end()) held.erase(h);
+    }
+  }
+  for (const auto& [key, items] : applied) {
+    for (const auto& e : items) {
+      p.kept.push_back(e);
+      b.pickups.push_back({e.player, e.location, e.item});
+    }
+  }
+  for (const auto& [key, g] : ahead) b.pickups.push_back(g);
+  std::sort(p.kept.begin(), p.kept.end(),
+            [](const Item& x, const Item& y) { return x.index < y.index; });
+  std::map<int64_t, bool> items;
+  for (const auto& [item, count] : special_applied) items[item] = true;
+  for (const auto& [item, count] : special_server) items[item] = true;
+  for (const auto& [item, unused] : items) {
+    auto saved = special_applied[item], now = special_server[item];
+    if (saved != now) p.unmatched.push_back({item, saved, now});
+  }
+  b.applied_count = static_cast<int64_t>(server.size());
+  b.fingerprint = fingerprint(server);
+  return plan;
 }
 
 // ---------------------------------------------------------------- ItemLedger
@@ -247,7 +383,7 @@ ItemTracker::Verdict ItemTracker::verify() const {
 
 ItemBatch ItemTracker::take(size_t max) {
   ItemBatch batch;
-  if (max == 0) return batch;
+  if (max == 0 || rolled_back()) return batch;
   absorb();
   bool server = ledger_.live() && verify() == Verdict::Ok;
   const auto& items = ledger_.items();
@@ -281,7 +417,7 @@ ItemBatch ItemTracker::take(size_t max) {
   // Stop before an entry that matches a pickup grant: it is applied silently once it is next.
   for (size_t k = n; k < n + count; ++k) {
     const auto& e = items[k];
-    if (k > n && e.player == binding_.slot && binding_.picked_up(e.location)) {
+    if (k > n && binding_.picked_up(e.player, e.location)) {
       count = k - n;
       break;
     }
@@ -293,9 +429,20 @@ ItemBatch ItemTracker::take(size_t max) {
 }
 
 size_t ItemTracker::pending() const {
+  if (rolled_back()) return 0;
   if (!ledger_.live() || verify() != Verdict::Ok) return found_.size();
-  return found_.size() + due_.size() +
-         (ledger_.items().size() - static_cast<size_t>(binding_.applied_count));
+  // finds whose server entry has come give way to it (see absorb())
+  const auto& items = ledger_.items();
+  size_t finds = 0;
+  for (const auto& f : found_) {
+    bool superseded = false;
+    for (size_t k = static_cast<size_t>(binding_.applied_count); k < items.size(); ++k) {
+      superseded =
+          superseded || (items[k].player == binding_.slot && items[k].location == f.location);
+    }
+    finds += superseded ? 0 : 1;
+  }
+  return finds + due_.size() + (items.size() - static_cast<size_t>(binding_.applied_count));
 }
 
 bool ItemTracker::advance(int64_t index) {
@@ -351,7 +498,7 @@ bool ItemTracker::has_own_entry_below_n(int64_t location) const {
 bool ItemTracker::found(int64_t location, int64_t item, int receiver, unsigned flags) {
   if (!binding_.bound() || receiver != binding_.slot || !ledger_.known()) return false;
   if (verify() != Verdict::Ok) return false;  // a list that isn't this save's can't tell
-  if (binding_.picked_up(location) || has_own_entry_below_n(location)) return false;
+  if (binding_.picked_up(receiver, location) || has_own_entry_below_n(location)) return false;
   for (const auto& f : found_) {
     if (f.location == location) return false;
   }
@@ -362,7 +509,7 @@ bool ItemTracker::found(int64_t location, int64_t item, int receiver, unsigned f
 bool ItemTracker::mark_found(int64_t location) {
   for (auto it = found_.begin(); it != found_.end(); ++it) {
     if (it->location == location) {
-      binding_.pickups.push_back({location, it->item});
+      binding_.pickups.push_back({binding_.slot, location, it->item});
       found_.erase(it);
       return true;
     }
@@ -386,16 +533,16 @@ void ItemTracker::absorb() {
   }
   while (static_cast<size_t>(binding_.applied_count) < items.size()) {
     const auto& e = items[static_cast<size_t>(binding_.applied_count)];
-    if (e.player != binding_.slot) return;
     auto& pickups = binding_.pickups;
-    auto it = std::find_if(pickups.begin(), pickups.end(),
-                           [&](const PickupGrant& p) { return p.location == e.location; });
+    auto it = std::find_if(pickups.begin(), pickups.end(), [&](const PickupGrant& p) {
+      return p.player == e.player && p.location == e.location;
+    });
     if (it == pickups.end()) return;
     if (it->item != e.item) {
-      warnings_.push_back("the server's item " + std::to_string(e.item) + " for location " +
-                          std::to_string(e.location) + " is not the item " +
-                          std::to_string(it->item) +
-                          " granted at pickup; the server's item is given too");
+      warnings_.push_back("the server's item " + std::to_string(e.item) + " from location " +
+                          std::to_string(e.location) + " of player " + std::to_string(e.player) +
+                          " is not the item " + std::to_string(it->item) +
+                          " the save already has; the server's item is given too");
       pickups.erase(it);
       return;
     }

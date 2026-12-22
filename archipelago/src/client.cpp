@@ -177,7 +177,7 @@ struct Client::Impl {
   bool scouted_session = false;
   std::set<std::pair<std::string, int>> declined;  // binds the player declined this run
   bool mismatch_reported = false;
-  bool rollback_reported = false;
+  bool rollback_reported = false;  // event::ServerRollback emitted, not resolved yet
   size_t announced_pending = 0;
 
   // --- I/O thread only ---
@@ -258,6 +258,25 @@ struct Client::Impl {
     } else {
       tracker.reset_session();
     }
+  }
+
+  // The list the save was built from: one on disk whose first N entries match its fingerprint.
+  std::optional<std::vector<Item>> old_list() const {
+    const auto& b = binding();
+    auto n = static_cast<size_t>(b.applied_count);
+    for (auto& list : ItemListCache::load_all(cfg.cache_dir, b.seed, b.slot)) {
+      if (list.size() >= n && fingerprint(std::span<const Item>(list).first(n)) == b.fingerprint) {
+        return std::move(list);
+      }
+    }
+    return std::nullopt;
+  }
+
+  ResyncPlan plan() const {
+    if (save != Save::Bound || !tracker.ledger().live() || !tracker.rolled_back()) return {};
+    auto old = old_list();
+    return plan_resync(binding(), old ? std::span<const Item>(*old) : std::span<const Item>(),
+                       tracker.ledger().items());
   }
 
   // Writes the session's item list to disk when it changed.
@@ -374,20 +393,16 @@ struct Client::Impl {
     if (verdict == ItemTracker::Verdict::Shorter || verdict == ItemTracker::Verdict::Different) {
       if (!rollback_reported) {
         rollback_reported = true;
-        auto have = std::to_string(tracker.ledger().items().size());
-        auto n = std::to_string(binding().applied_count);
-        emit(event::BindingProblem{
-            event::BindingProblem::Kind::ServerRolledBack,
-            verdict == ItemTracker::Verdict::Shorter
-                ? "The server has " + have + " items for this slot, but this save has received " +
-                      n + ". The room was probably re-hosted without its save. No items are " +
-                      "given to this save until that is resolved."
-                : "The server's first " + n + " items for this slot are not the ones this save " +
-                      "received. The room was probably re-hosted or regenerated. No items are " +
-                      "given to this save until that is resolved."});
+        cache_session_items();  // keep the old list on disk before looking for it
+        emit(event::ServerRollback{
+            binding().applied_count, static_cast<int64_t>(tracker.ledger().items().size()),
+            old_list().has_value(),
+            "The server has lost some progress (probably restored from an older backup). Ask "
+            "the host to restore its latest save, then reconnect."});
       }
-    } else if (verdict == ItemTracker::Verdict::Ok) {
+    } else if (verdict == ItemTracker::Verdict::Ok && rollback_reported) {
       rollback_reported = false;
+      emit(event::ServerRollbackResolved{false});
     }
     auto pending = tracker.pending();
     if (pending && pending != announced_pending) emit(event::ItemsAvailable{pending});
@@ -861,6 +876,30 @@ bool Client::mark_held(int64_t index, HoldKind kind, std::string reason) {
   std::lock_guard lock(impl_->m);
   if (impl_->save != Impl::Save::Bound) return false;
   return impl_->tracker.mark_held(index, kind, std::move(reason));
+}
+
+bool Client::server_rollback() const {
+  std::lock_guard lock(impl_->m);
+  return impl_->rollback_reported;
+}
+
+ResyncPreview Client::preview_resync() const {
+  std::lock_guard lock(impl_->m);
+  return impl_->plan().preview;
+}
+
+ResyncPreview Client::resync() {
+  std::lock_guard lock(impl_->m);
+  auto& i = *impl_;
+  auto plan = i.plan();
+  if (plan.preview.status != ResyncPreview::Status::Available) return plan.preview;
+  i.tracker.load(std::move(plan.binding));  // keeps the session's list; held entries are due
+  i.rollback_reported = false;
+  i.emit(event::ServerRollbackResolved{true});
+  for (const auto& w : plan.preview.warnings) i.log_event(Level::Warning, "re-sync: " + w);
+  i.announced_pending = 0;
+  i.announce_items();
+  return plan.preview;
 }
 
 bool Client::mark_found(int64_t location) {

@@ -3,7 +3,8 @@
 # seed, serves it, and runs gml-archipelago-smoke (a stand-in for a game) through: a new save that binds when
 # connected, a held item retried next session, a declined bind, a new save played offline and
 # bound later, offline checks with own-world grants at pickup, a server restart, an older save,
-# a save from another seed, and the room re-hosted without its save.
+# a save from another seed, and a server restored from an older backup: detected, cleared by
+# restoring the newer backup, and re-synced.
 #
 #   smoke-test.sh [path to gml-archipelago-smoke]
 #
@@ -232,18 +233,67 @@ log=$work/"other seed".log
 expect "$log" "event: binding problem 0" "a save from another seed is refused"
 expect "$log" "^applied_count: 4$" "and gets nothing"
 expect "$log" "^pending items: 0$" "nothing pending for it"
+read -r check_a check_b _ < <(sed -nE 's/^missing: //p' "$work/older save.log")
 stop_server
 
-mkdir "$work/rehost"
-cp "$multidata" "$work/rehost/"
-start_server 3 "$work/rehost/$(basename "$multidata")"  # the same seed, without its save
-run "re-hosted" --save "$save" --apply all --wait 4
-log=$work/re-hosted.log
-expect "$log" "event: binding problem 2" "a server that lost its items is reported"
-# Resending the log gives the server its checks back, but it hands out their items in its own
-# order: the fingerprint sees a different list, and the save takes nothing from it.
-expect_not "$log" "apply (catch-up|live|retry)" "no server item is given to the save"
-expect "$log" "^applied_count: 4$" "applied_count stays 4"
+# Server rollback: back up the server's save, make more checks, then restore the backup.
+apsave=${multidata%.zip}.apsave
+cp "$apsave" "$work/early.apsave"
+start_server 3 "$multidata"
+run "more checks" --save "$save" --check "$check_a" --apply all --wait 3
+log=$work/"more checks".log
+expect "$log" "^applied_count: 6$" "applied_count is 6"
+run "unapplied check" --save "$save" --check "$check_b" --apply 0 --no-pickup-grants --wait 3
+log=$work/"unapplied check".log
+expect "$log" "^pending items: 1$" "its item waits"
+stop_server
+cp "$apsave" "$work/newer.apsave"
+
+restore() {  # restore <server name> <backup>: the server comes back from a backup, and the host
+  cp "$2" "$apsave"  # gives the player an item by hand, so the lists differ for good
+  start_server "$1" "$multidata"
+  echo "/send Player Health Upgrade" >&3
+  sleep 1
+}
+restore 4 "$work/early.apsave"
+echo "== rollback, then the newer backup restored"
+"$smoke" --server "ws://127.0.0.1:$port" --game APQuest --slot Player --dir "$logs" \
+  --save "$save" --apply 0 --no-pickup-grants --wait 25 >"$work/rollback.log" 2>&1 &
+smoke_pid=$!
+sleep 8
+stop_server
+cp "$work/newer.apsave" "$apsave"
+start_server 5 "$multidata"
+wait "$smoke_pid" || true
+sed 's/^/  | /' "$work/rollback.log"
+log=$work/rollback.log
+expect "$log" "event: server rollback: save 6 items, server 6, re-sync available, pending items 0" \
+  "the rollback is detected and stops items"
+expect "$log" "The server has lost some progress" "with a message for the player"
+expect "$log" "event: server rollback resolved \(the server matches again\)" \
+  "restoring the newer backup clears it without a re-sync"
+expect "$log" "^applied_count: 6$" "the save is unchanged"
+expect "$log" "^pending items: 1$" "and its waiting item is offered again"
+expect_file "$logs/items-*-1.old-1.txt" "the old item list was kept"
+stop_server
+
+restore 6 "$work/early.apsave"
+# (without pickup grants, the item the save never applied would be granted at load instead, and
+# then matched as a pickup by the re-sync)
+run "resync" --save "$save" --resync --apply all --no-pickup-grants --wait 8
+log=$work/resync.log
+expect "$log" "event: server rollback: save 6 items" "the rollback is detected again"
+expect "$log" "^resync preview: available, matched 4, to grant 1, kept 0, unmatched 1$" \
+  "the preview matches the save's items by identity"
+expect "$log" "^  to grant: entry [0-9]+ item [0-9]+ location $check_b " \
+  "the item the save never applied is to be granted"
+expect "$log" "^  unmatched: item [0-9]+, save 2, server 3$" \
+  "the hand-given item is reported, not granted"
+expect "$log" "^resync: available, matched 4, to grant 1" "the re-sync was done"
+expect "$log" "event: server rollback resolved \(re-synced\)" "and cleared the rollback"
+expect "$log" "apply retry: 1 items from entry" "the one item was given"
+expect "$log" "^applied_count: 8$" "the save matches the server's list"
+expect "$log" "^pending items: 0$" "nothing else is pending"
 stop_server
 
 if ((failures)); then

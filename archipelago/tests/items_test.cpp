@@ -248,10 +248,11 @@ TEST(binding_round_trips) {
   SaveBinding p = SaveBinding::create();
   p.seed = "1";
   p.slot = 1;
-  p.pickups = {{500, 9}, {-7, 3}};
+  p.pickups = {{1, 500, 9}, {4, -7, 3}};
   auto pb = SaveBinding::decode(p.encode());
-  CHECK(pb && pb->pickups.size() == 2 && pb->pickups[1].location == -7 && pb->pickups[1].item == 3);
-  CHECK(pb->picked_up(500) && !pb->picked_up(9));
+  CHECK(pb && pb->pickups.size() == 2 && pb->pickups[1].player == 4 &&
+        pb->pickups[1].location == -7 && pb->pickups[1].item == 3);
+  CHECK(pb->picked_up(1, 500) && !pb->picked_up(2, 500) && !pb->picked_up(1, 9));
 }
 
 // ---------------------------------------------------------------- own-world grants at pickup
@@ -371,7 +372,7 @@ TEST(pickup_with_another_item_on_the_server_grants_both_and_warns) {
 
 TEST(pickup_entry_inside_a_batch_is_absorbed_in_order) {
   auto saved = save_after({1, 2}, 1);
-  saved.pickups = {{500, 9}};
+  saved.pickups = {{1, 500, 9}};
   std::vector<Item> list = packet(0, {1, 2});
   list.push_back(own(2, 9, 500));
   auto more = packet(3, {3});
@@ -412,4 +413,148 @@ TEST(pickup_whose_log_line_was_deleted_stays_recorded) {
   auto again = connected(*saved, {1});
   CHECK(!again.found(500, 9, 1, 0));
   CHECK(again.take(10).items.empty() && again.binding().pickups.size() == 1);
+}
+
+// ---------------------------------------------------------------- server rollback and re-sync
+
+using gml::archipelago::plan_resync;
+using gml::archipelago::ResyncPreview;
+
+namespace {
+
+Item entry(int64_t index, int64_t item, int64_t location, int player) {
+  return {index, item, location, player, 0};
+}
+
+// A save that applied all of `items`.
+SaveBinding applied_all(const std::vector<Item>& items) {
+  SaveBinding b = SaveBinding::create();
+  b.seed = "1";
+  b.slot = 1;
+  b.applied_count = static_cast<int64_t>(items.size());
+  b.fingerprint = gml::archipelago::fingerprint(items);
+  return b;
+}
+
+}  // namespace
+
+TEST(rolled_back_list_stops_every_item) {
+  auto t = connected(save_after({1, 2, 3}, 3), {1, 9});
+  CHECK(t.rolled_back());
+  CHECK(t.take(10).items.empty() && t.pending() == 0);
+  CHECK(!t.found(500, 9, 1, 0));
+  CHECK(!t.mark_applied(2));
+}
+
+TEST(resync_matches_by_identity_with_duplicates) {
+  // Two copies of item 7 from different locations, and two identical starting items.
+  std::vector<Item> old{entry(0, 5, -2, 0), entry(1, 5, -2, 0), entry(2, 7, 100, 2),
+                        entry(3, 7, 101, 3), entry(4, 9, 200, 1)};
+  auto save = applied_all(old);
+  // Restored from an older backup, then the checks were sent again, in another order, and one
+  // new item came.
+  std::vector<Item> server{entry(0, 5, -2, 0),  entry(1, 5, -2, 0),  entry(2, 7, 101, 3),
+                           entry(3, 9, 200, 1), entry(4, 7, 100, 2), entry(5, 8, 300, 2)};
+  auto plan = plan_resync(save, old, server);
+  auto& p = plan.preview;
+  CHECK(p.status == ResyncPreview::Status::Available);
+  CHECK(p.matched.size() == 3 && p.to_grant.size() == 1 && p.to_grant[0].index == 5);
+  CHECK(p.kept.empty() && p.unmatched.empty() && p.warnings.empty());
+  CHECK(plan.binding.applied_count == 6 &&
+        plan.binding.fingerprint == gml::archipelago::fingerprint(server));
+  CHECK(plan.binding.held.size() == 1 && plan.binding.held[0].index == 5);
+
+  // committed: the save matches the server again, and only the new item is offered
+  ItemTracker t;
+  t.load(save);
+  t.on_connected();
+  t.on_received(0, server);
+  CHECK(t.rolled_back());
+  t.load(plan.binding);
+  CHECK(!t.rolled_back());
+  auto b = t.take(10);
+  CHECK(b.mode == ItemBatch::Mode::Retry && b.items.size() == 1 && b.items[0].item == 8);
+  CHECK(t.mark_applied(5) && t.pending() == 0 && t.binding().held.empty());
+}
+
+TEST(resync_reports_starting_inventory_differences_without_guessing) {
+  std::vector<Item> old{entry(0, 5, -2, 0), entry(1, 5, -2, 0), entry(2, 7, 100, 2)};
+  auto save = applied_all(old);
+  // One starting item fewer, an admin /send of item 6, and the real item.
+  std::vector<Item> server{entry(0, 5, -2, 0), entry(1, 6, -1, 0), entry(2, 7, 100, 2)};
+  auto plan = plan_resync(save, old, server);
+  auto& p = plan.preview;
+  CHECK(p.status == ResyncPreview::Status::Available);
+  CHECK(p.matched.size() == 1 && p.to_grant.empty());  // item 6 is not granted: reported only
+  CHECK(p.unmatched.size() == 2);
+  CHECK(p.unmatched[0].item == 5 && p.unmatched[0].save == 2 && p.unmatched[0].server == 1);
+  CHECK(p.unmatched[1].item == 6 && p.unmatched[1].save == 0 && p.unmatched[1].server == 1);
+  CHECK(plan.binding.applied_count == 3);
+}
+
+TEST(resync_keeps_items_the_server_doesnt_have_yet) {
+  std::vector<Item> old{entry(0, 7, 100, 2), entry(1, 9, 200, 1)};
+  auto save = applied_all(old);
+  std::vector<Item> server{entry(0, 7, 100, 2)};  // 9@200 not re-sent yet
+  auto plan = plan_resync(save, old, server);
+  CHECK(plan.preview.kept.size() == 1 && plan.preview.kept[0].location == 200);
+  CHECK(plan.binding.pickups.size() == 1 && plan.binding.pickups[0].player == 1 &&
+        plan.binding.pickups[0].item == 9);
+
+  ItemTracker t;
+  t.load(save);
+  t.on_connected();
+  t.on_received(0, server);
+  t.load(plan.binding);
+  std::vector<Item> resent{entry(1, 9, 200, 1)};
+  t.on_received(1, resent);         // the check is sent again: the server's entry comes
+  CHECK(t.take(10).items.empty());  // applied silently, not given twice
+  CHECK(t.take_absorbed().size() == 1 && t.binding().applied_count == 2 &&
+        t.binding().pickups.empty());
+}
+
+TEST(resync_gives_held_items_again_with_their_reasons) {
+  std::vector<Item> old{entry(0, 5, -2, 0), entry(1, 7, 100, 2), entry(2, 8, 101, 2)};
+  auto save = applied_all(old);
+  save.held = {{0, HoldKind::Temporary, "no room"}, {1, HoldKind::Unsupported, "unknown item"}};
+  std::vector<Item> server{entry(0, 8, 101, 2), entry(1, 7, 100, 2), entry(2, 5, -2, 0),
+                           entry(3, 6, 102, 2)};
+  auto plan = plan_resync(save, old, server);
+  auto& p = plan.preview;
+  CHECK(p.matched.size() == 1 && p.matched[0].item == 8);
+  CHECK(p.to_grant.size() == 3 && p.unmatched.empty());
+  const auto& held = plan.binding.held;
+  CHECK(held.size() == 3);
+  CHECK(held[0].index == 1 && held[0].kind == HoldKind::Unsupported &&
+        held[0].reason == "unknown item");
+  CHECK(held[1].index == 2 && held[1].reason == "no room");
+  CHECK(held[2].index == 3 && held[2].kind == HoldKind::Temporary);
+}
+
+TEST(resync_with_another_item_at_a_location_grants_and_warns) {
+  std::vector<Item> old{entry(0, 7, 100, 2)};
+  auto save = applied_all(old);
+  std::vector<Item> server{entry(0, 4, 100, 2)};
+  auto plan = plan_resync(save, old, server);
+  CHECK(plan.preview.to_grant.size() == 1 && plan.preview.warnings.size() == 1);
+}
+
+TEST(resync_needs_the_old_list) {
+  std::vector<Item> old{entry(0, 7, 100, 2), entry(1, 9, 200, 1)};
+  auto save = applied_all(old);
+  std::vector<Item> server{entry(0, 9, 200, 1)};
+  CHECK(plan_resync(save, {}, server).preview.status == ResyncPreview::Status::Unavailable);
+  std::vector<Item> other{entry(0, 7, 100, 2), entry(1, 9, 201, 1)};  // damaged or another list
+  CHECK(plan_resync(save, other, server).preview.status == ResyncPreview::Status::Unavailable);
+  std::vector<Item> part{entry(0, 7, 100, 2)};  // cut short
+  CHECK(plan_resync(save, part, server).preview.status == ResyncPreview::Status::Unavailable);
+  CHECK(plan_resync(save, old, old).preview.status == ResyncPreview::Status::NotNeeded);
+}
+
+TEST(pending_doesnt_count_a_find_twice) {
+  auto t = connected(save_after({1}, 1), {1});
+  CHECK(t.found(500, 9, 1, 0) && t.pending() == 1);
+  std::vector<Item> entry{own(1, 9, 500)};
+  t.on_received(1, entry);
+  CHECK(t.pending() == 1);
 }
