@@ -20,7 +20,7 @@ target_link_libraries(my-mod PRIVATE gml::archipelago)
 | Target | What |
 |---|---|
 | `gml::archipelago` | the client (`gml/archipelago/client.hpp`), with its network on its own thread |
-| `gml::archipelago-core` | just the check log, item and cache logic (`gml/archipelago/check_log.hpp`, `gml/archipelago/items.hpp`, `gml/archipelago/location_cache.hpp`), no dependencies |
+| `gml::archipelago-core` | just the check log, item and cache logic (`gml/archipelago/check_log.hpp`, `items.hpp`, `item_list_cache.hpp`, `location_cache.hpp`), no dependencies |
 
 Both are static libraries; the client's dependencies are built into it. They use the including
 project's `CMAKE_MSVC_RUNTIME_LIBRARY`.
@@ -63,6 +63,8 @@ client.check(location_id);                 // saved to the check log, then sent
 auto contents = client.lookup(location_id);  // what is there, offline too once connected
 // at a safe point, e.g. after the player frees space:
 client.retry_held();
+// on event::ServerRollback: show its message; optionally offer client.preview_resync(), then
+// client.resync()
 // when the game saves, in the same write as the items' effects:
 save.archipelago = client.binding().encode();
 ```
@@ -73,11 +75,12 @@ The core is portable, so its tests run on Linux: `cmake --workflow --preset nati
 dev shell) builds everything natively and runs the unit tests.
 
 `tests/smoke-test.sh` (installed to `build/native/stage/bin`) runs a stand-in game
-(`gml-archipelago-smoke`) against a real Archipelago server on localhost: binding new saves (connected first,
-or played offline first; confirmed and declined), held items, own-world grants at pickup online
-and offline, offline lookups, a server restart, an older save, a save from another seed, and a
-room re-hosted without its save. It needs
-Archipelago's generator and server on PATH; the Nix dev shell provides them on x86_64 Linux.
+(`gml-archipelago-smoke`) against a real Archipelago server on localhost: binding new saves
+(connected first, or played offline first; confirmed and declined), held items, own-world grants
+at pickup online and offline, offline lookups, a server restart, an older save, a save from
+another seed, and a server restored from an older backup (detected, cleared by restoring the
+newer backup, and re-synced). It needs Archipelago's generator and server on PATH; the Nix dev
+shell provides them on x86_64 Linux.
 
 ## Third-party code
 

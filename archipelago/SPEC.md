@@ -54,10 +54,10 @@ Every save gets a binding when it is created (`SaveBinding::create()`). It holds
 | `applied_count` (N) | entries `[0, N)` of the slot's item list are handled (received or held) |
 | `held` | entries below N that are not applied yet, each with a kind and a reason |
 | `fingerprint` | a running hash of entries `[0, N)` (item, location, finding player) |
-| `pickups` | own-world items granted at pickup whose server entry hasn't been applied yet |
+| `pickups` | items the save has ahead of their server entry: own-world items granted at pickup, and items kept through a re-sync |
 
 `encode()` and `decode()` give a one-line text form:
-`archipelago-save 1 id <id> applied <N> fp <hex> slot <n> seed <seed> held <count> <index>:<t|u>:<reason> ... pickups <count> <location>:<item> ... name <name>`,
+`archipelago-save 1 id <id> applied <N> fp <hex> slot <n> seed <seed> held <count> <index>:<t|u>:<reason> ... pickups <count> <player>:<location>:<item> ... name <name>`,
 with the seed, the reasons and the name `%XX`-escaped. `decode()` rejects a line that doesn't
 parse, or whose held entries aren't below N.
 
@@ -87,10 +87,8 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
   server items, and emits `BindingProblem::SeedMismatch`. It never sends one multiworld's checks
   to another. A connection to another slot of the same seed is refused the same way
   (`SlotMismatch`).
-- On every connection the library checks the server's list against the save: if it is shorter
-  than N, or its first N entries don't match the fingerprint (a room re-hosted without its save,
-  or regenerated), it emits `BindingProblem::ServerRolledBack` once and offers no server items
-  until the list matches again. Nothing is granted twice.
+- On every connection the library checks the server's list against the save's fingerprint (see
+  [Server rollback](#server-rollback)).
 
 ## Items
 
@@ -99,8 +97,9 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
 The question the library answers exactly is "has this save received item instance X?":
 
 - Every item instance has a unique, stable identity: its **index** in the slot's ReceivedItems
-  list. The server only appends to that list and never reorders it. Every `gml::archipelago::Item` the API
-  hands out carries its `index`, `item`, `location`, finding `player` and `flags`.
+  list. The server only appends to that list and never reorders it. Every
+  `gml::archipelago::Item` the API hands out carries its `index`, `item`, `location`, finding
+  `player` and `flags`.
 - For items from real locations, (finding player, location) is unique too. Items with special
   locations are only unique by index: Archipelago reserves location IDs ≤ 0, with `-1`
   (*Cheat Console*: `!getitem`, admin `/send`) and `-2` (*Server*: typically the starting
@@ -147,10 +146,10 @@ What follows:
 On by default (`Config::grant_own_items_at_pickup`). When a **bound** save makes a check whose
 cached scout says the item there is for **this exact slot**, the library offers that item at
 once as a Found item, online and offline. The game grants it and reports `mark_found(location)`,
-which records the location in the binding's `pickups` list.
+which records (this slot, location, item) in the binding's `pickups` list.
 
-When the server later sends its entry for that pickup (player = this slot, location in the
-list), and it is the next entry, it counts as applied without granting it again: N moves on, the
+When the server later sends its entry for that pickup (same finding player and location), and it
+is the next entry, it counts as applied without granting it again: N moves on, the
 location leaves the list, and `event::PickupsConfirmed` reports it as confirmed, not as a new
 item. received(k) stays exact.
 
@@ -169,7 +168,7 @@ The rules:
   first: the item is then offered once, as a server entry.
 - If the server's entry for a pickup has a **different item** than was granted, the server's
   item is offered too (never dropped), the location leaves the list, and a warning is logged.
-- Rollback: the list lives in the save, so an older save drops it together with the grant, and
+- Loading an older save: the list lives in the save, so an older save drops it together with the grant, and
   gets the item again (from its logged check at load, or from the server).
 - A log line deleted by hand after a grant means the server never sends that entry. The location
   stays in `pickups`; that is harmless and prevents a second grant.
@@ -179,16 +178,86 @@ The rules:
 
 At every slot connection the library sends one `LocationScouts` for all of the slot's locations
 (`create_as_hint` 0: no hints are created) and caches the answer on disk, per seed and slot, as
-`locations-<seed>-<slot>.txt` in `Config::cache_dir` (default: the check log folder). It also
-caches the slot's item list, `items-<seed>-<slot>.txt`, whenever it changes.
+`locations-<seed>-<slot>.txt` in `Config::cache_dir` (default: the check log folder).
 
 `lookup(location)` answers from that cache, offline too: the item and its name (from the data
 package), the receiving player and their name and game, whether it is for this world, and the
 item's flags (progression, useful, trap).
 
-Both files are text with a header naming the seed, slot and entry count. A file that is damaged
-in any way (a bad line, a wrong count, a location twice, another seed or slot, cut short) is not
-used at all, and is rewritten at the next connection.
+The file is text with a header naming the seed, slot and entry count. A file that is damaged in
+any way (a bad line, a wrong count, a location twice, another seed or slot, cut short) is not
+used at all, and is rewritten at the next connection. It is a snapshot, replaced whole.
+
+### The item list cache
+
+The library also keeps the slot's item list on disk, `items-<seed>-<slot>.txt` in the same
+folder. It backs pickup grants offline, and it is the old list a re-sync matches against after
+a server rollback.
+
+```
+archipelago-items 1
+seed 38274619283746 slot 2
+0 77 -2 0 0
+1 12 5900012 3 1
+```
+
+Each entry line is `<index> <item> <location> <finding player> <flags>`.
+
+- The server's list only grows, so the file only grows: new entries are **appended**, flushed to
+  disk. It is never rewritten.
+- It is read like the check log: the header must name this seed and slot; blank lines and `#`
+  lines are ignored; a last line with no line ending is torn and is cut off before the next
+  append. A line that isn't the next entry (malformed, or a wrong index) is **damage**: the
+  entries before it are still read as the old list, but the file is not appended to.
+- When the server's list stops matching the file (a rollback, below), or the file is damaged or
+  foreign, the file is **kept** under the next free name `items-<seed>-<slot>.old-<n>.txt`, and a
+  new file starts for the server's current list. Old files are never overwritten or deleted.
+
+### Server rollback
+
+A rollback is the same seed and slot, but the server's progress went backwards: it was
+restored from an older `.apsave`, or re-hosted without one. Its list no longer starts with the N
+entries this save has handled.
+
+- **Detection:** on every connection (and every list change) the library compares the server's
+  list with the binding: if it is shorter than N, or its first N entries don't match the
+  fingerprint, the server rolled back. It then emits `event::ServerRollback` once (the save's N,
+  the server's count, whether a re-sync is possible, and a message), and `server_rollback()` is
+  true. While it lasts, **no items are given to the save**: no server entries, no retries, no
+  pickup grants. Checks are still logged and sent.
+- The message for players: "The server has lost some progress (probably restored from an older
+  backup). Ask the host to restore its latest save, then reconnect."
+- **Clearing it by restoring:** when the host restores the latest save and the game reconnects,
+  the list matches the fingerprint again; the library emits `event::ServerRollbackResolved`
+  (`by_resync = false`) and items flow as before. Nothing else is needed.
+- **Re-sync:** only when the mod calls it, never automatically. `preview_resync()` returns what
+  would happen (`ResyncPreview`), and `resync()` does it and returns what it did:
+  - **matched**: entries of the server's current list that are in the save's old applied prefix,
+    by Archipelago identity (finding player, location);
+  - **to grant**: entries of the server's current list that aren't (and entries the save held,
+    which keep their kind and reason);
+  - **kept**: entries the save applied that the server doesn't have (yet). They go to the
+    binding's `pickups` list, so when the server sends them again (the library resends every
+    logged check on connect) they are applied silently, not given twice;
+  - **unmatched**: special-location entries (location ≤ 0: starting inventory, cheats, admin
+    sends) can't be matched by identity. They are counted per item ID, and the counts that differ
+    between the save and the server are listed. They are reported, never guessed at: none is
+    granted or taken away.
+
+  The re-sync rebuilds the binding against the server's current list: N is the list's length,
+  the fingerprint is the list's, the held list holds the "to grant" entries (all due), and the
+  pickups list holds the kept entries and the old pickups the server doesn't have yet. The "to
+  grant" items are then delivered through the normal path, as Retry batches. A re-sync emits
+  `event::ServerRollbackResolved` (`by_resync = true`).
+- The old applied prefix comes from the item list cache: whichever file (current or old) has N
+  entries whose fingerprint matches the save. If none does (missing, damaged, or cut short
+  before N), the preview's status is `Unavailable`, and only the message remains.
+- **Why the fingerprint, and not per-item identities in the save:** a save would have to store an
+  identity per received item (tens of thousands in a long multiworld) in every save write, and
+  identities can't describe special-location entries anyway. The fingerprint is 8 bytes and
+  detects any change in the first N entries, special ones included. Detection is what every
+  save needs; the identities a repair needs are already in the item list cache on disk, so the
+  re-sync takes them from there, and is unavailable only when that cache is gone.
 
 ## Checks belong to the slot, not to a save
 
@@ -306,8 +375,8 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
   the handshake, automatic replies (resync, resending checks) and reconnects. The connection
   survives long loading screens, during which the game thread does not run.
 - Every `Client` member function is thread-safe and never waits for the network. Only
-  `load_save`, `check` and `goal` touch the disk (small writes); the I/O thread writes the caches
-  and confirmations.
+  `load_save`, `check`, `goal`, `preview_resync` and `resync` touch the disk; the I/O thread
+  writes the caches and confirmations.
 - apclientpp's own messages go to `event::Log`, not to stdout.
 
 ## Events
@@ -321,7 +390,9 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
 | `Refused` | the server refused the slot (wrong name, password, game, version) |
 | `BindProposed` | the unbound save can bind to this slot: confirm or decline |
 | `SaveBound` | the save was bound; store the binding |
-| `BindingProblem` | the save belongs to another seed or slot, or the server rolled back |
+| `BindingProblem` | the save belongs to another seed or slot |
+| `ServerRollback` | the server's item list no longer matches the save; no items until resolved |
+| `ServerRollbackResolved` | the list matches again, or the save was re-synced |
 | `ItemsAvailable` | `pending_items()` has items |
 | `ChecksConfirmed` | the server confirmed logged checks |
 | `PickupsConfirmed` | server entries matched pickup grants and were applied silently |
@@ -374,6 +445,19 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
   then **SHOULD** tell the player that own-world items arrive on connection.
 - When the option is on, the item a pickup grants **MUST** be the one `pending_items()` offers,
   not the game's own vanilla item for that location.
+
+## Server rollback
+
+- The integration **SHOULD** show the rollback state to the player while `server_rollback()` is
+  true (from `event::ServerRollback` until `event::ServerRollbackResolved`), with the event's
+  message or its own wording of it, so that items not arriving never looks like a bug.
+- It **MAY** offer a re-sync. How to surface it, and whether to offer it at all, is the mod's
+  decision. If it does, it **SHOULD** show `preview_resync()` first (what will be granted, what
+  is kept, and the unmatched counts), and recommend asking the host to restore the latest save
+  instead, since that loses nothing.
+- After `resync()`, it **MUST** store `client.binding()` with the next save, like after any item.
+- It **SHOULD** show the unmatched counts to the player as they are, so starting items or admin
+  sends can be settled by hand (for example by the host with `/send`).
 
 ## Checks
 
