@@ -11,6 +11,46 @@ keeps track of items and checks, and hands items to the game when the game is re
 nothing about any specific game, loader or tool, and takes every path it writes to from the game
 integration.
 
+## What the library is for
+
+The library does two things, and only these:
+
+1. **Archipelago correctness**: the rules every mod has to get right and none should get
+   differently. Checks are logged before they are sent and never lost; a save belongs to one
+   slot; every item instance is given exactly once per save, in a way that survives reloading,
+   crashes and reconnecting; a server that lost progress is detected. These are enforced, not
+   configurable.
+2. **Access to the protocol**: a connection that stays up on its own thread, every server
+   packet as data, and plain calls for every request.
+
+Everything else is the mod's: how anything looks or is worded, what to show and when, what to
+filter, which tags to set. **Options are kept to the minimum**: each one is a way for two mods to
+behave differently where players expect them to behave the same, so one is added only when a
+real game needs it. Shared helpers for presentation come later, and only once two mods have
+written the same code.
+
+What mods do themselves:
+
+- All text and UI: binding prompts, rollback notices, held-item reasons, "you sent X to Y",
+  summaries of catch-up batches. Events carry codes and fields, never sentences.
+- Server messages (`PrintJSON`): they arrive unfiltered and unrendered, as typed parts. Which to
+  show, how often, and how to render them is the mod's decision.
+- DeathLink and other tag-based features: `set_tags()`, `bounce()` and the `Bounced` event are
+  there; the meaning of a bounce, and filtering one's own echoes, is the mod's.
+- Counting or grouping items for display.
+- When to connect: before or after loading a save, from a menu or a config file.
+
+## Targets
+
+| Target | What | Depends on |
+|---|---|---|
+| `gml::archipelago-core` | the check log, save binding, item ledger and tracker, re-sync planning, location and item list caches: pure logic and file formats, no network, no threads | nothing |
+| `gml::archipelago-session` | the protocol: one connection on its own I/O thread, server packets as events to pull, plain send calls (see [The session](#the-session)) | core (for `Item`), apclientpp, IXWebSocket, Mbed TLS, zlib, nlohmann/json |
+| `gml::archipelago` | the client: a session and the core, wired together with the correctness rules enforced. This is what a mod normally uses | core, session |
+
+A mod that wants to do its own bookkeeping can use the session (and, if it likes, pieces of the
+core) without the client; it then owns every rule in part 1 itself.
+
 [Part 1](#part-1-what-the-library-does) is what the library does and enforces.
 [Part 2](#part-2-the-integration-contract) is what a game integration must, should and may do. In
 part 2 the key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT** and **MAY** are used as in
@@ -54,12 +94,14 @@ Every save gets a binding when it is created (`SaveBinding::create()`). It holds
 | `applied_count` (N) | entries `[0, N)` of the slot's item list are handled (received or held) |
 | `held` | entries below N that are not applied yet, each with a kind and a reason |
 | `fingerprint` | a running hash of entries `[0, N)` (item, location, finding player) |
-| `pickups` | items the save has ahead of their server entry: own-world items granted at pickup, and items kept through a re-sync |
+| `pickups` | items the save has ahead of their server entry: own-world items granted at pickup (by the library or by the game), and items kept through a re-sync |
 
-`encode()` and `decode()` give a one-line text form:
+The binding is opaque to the mod: it stores the encoded string in its save and passes it back.
+`encode()` and `decode()` give that one-line text form:
 `archipelago-save 1 id <id> applied <N> fp <hex> slot <n> seed <seed> held <count> <index>:<t|u>:<reason> ... pickups <count> <player>:<location>:<item> ... name <name>`,
-with the seed, the reasons and the name `%XX`-escaped. `decode()` rejects a line that doesn't
-parse, or whose held entries aren't below N.
+with the seed, the reasons and the name `%XX`-escaped. In a pickup, player `-1` stands for the
+slot the save will bind to, and item `0` for "whichever item the server has there". `decode()`
+rejects a line that doesn't parse, or whose held entries aren't below N.
 
 ### Binding a save
 
@@ -74,7 +116,8 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
 - Declined, the save stays unbound and is proposed again on the next `connect()` (not again in
   the same connection).
 - Confirmed, the save binds: its own log is merged into the slot's log (one write), the merged
-  checks are sent, the unbound file is renamed to `merged-<save id>-into-<seed>-<slot>.checks`
+  checks are sent, own-world items the game gave while unbound are kept in `pickups` for the
+  slot, the unbound file is renamed to `merged-<save id>-into-<seed>-<slot>.checks`
   (with `.2`, `.3`, ... if that name exists), and `event::SaveBound` carries the new binding. The
   file is never deleted: it shows which slot its checks went to.
 - Both orders work: connect and then start a new game, or start a new game, play offline and
@@ -84,7 +127,8 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
 
 - A bound save connects as its own slot (`slot_name`), whatever the configured name is.
 - A save bound to **another seed** is refused: the library sends nothing for it, offers it no
-  server items, and emits `BindingProblem::SeedMismatch`. It never sends one multiworld's checks
+  server items, does not even send `Connect`, and emits `BindingProblem::SeedMismatch` (with
+  both seeds and slots). It never sends one multiworld's checks
   to another. A connection to another slot of the same seed is refused the same way
   (`SlotMismatch`).
 - On every connection the library checks the server's list against the save's fingerprint (see
@@ -128,8 +172,8 @@ can be many: joining a long-running multiworld can mean 10,000 items to replay.
   apply it: an unknown item, a bug).
 - Held entries are offered again (as Retry) after `retry_held()`, and in every new session (on
   loading the save). `held_items()` lists them with their kind and reason.
-- `count_by_item(batch.items)` turns a batch into (item id, count) pairs, so a game can add 37 of
-  one item in one call. The entries stay available where order matters (progressive items).
+- The modes are labels for the mod (a catch-up batch is a backlog, a live one arrived during
+  play); nothing in the library depends on how the mod presents them.
 - N, the held list, the pickups list and the fingerprint change only through the game's reports
   and live in the binding, so they roll back with the save.
 
@@ -143,10 +187,18 @@ What follows:
 
 ### Own-world items at pickup
 
-On by default (`Config::grant_own_items_at_pickup`). When a **bound** save makes a check whose
-cached scout says the item there is for **this exact slot**, the library offers that item at
-once as a Found item, online and offline. The game grants it and reports `mark_found(location)`,
-which records (this slot, location, item) in the binding's `pickups` list.
+Always on. When a **bound** save makes a check whose cached scout says the item there is for
+**this exact slot**, the library offers that item at once as a Found item, online and offline.
+The game applies it at its own safe point, like any other item, and reports
+`mark_found(location)`, which records (this slot, location, item) in the binding's `pickups`
+list. An item the game can't apply yet is held like any other (`mark_held`).
+
+**The game gave it itself.** Some mods leave a game's native pickup in place when it holds an
+own-world item, so the game gives the item. Such a check is reported as
+`check(location, OwnItem::AlreadyGiven)`: the library records the pickup as if it had granted
+it, and offers nothing. If the location isn't scouted yet, the record names no item and matches
+whatever the server's entry has; if the scout says the item there is another player's, nothing
+is recorded and a warning is logged. An unbound save records it for the slot it binds to.
 
 When the server later sends its entry for that pickup (same finding player and location), and it
 is the next entry, it counts as applied without granting it again: N moves on, the
@@ -168,30 +220,70 @@ The rules:
   first: the item is then offered once, as a server entry.
 - If the server's entry for a pickup has a **different item** than was granted, the server's
   item is offered too (never dropped), the location leaves the list, and a warning is logged.
-- Loading an older save: the list lives in the save, so an older save drops it together with the grant, and
-  gets the item again (from its logged check at load, or from the server).
+- Loading an older save: the list lives in the save, so an older save drops it together with
+  the grant, and gets the item again (from its logged check at load, or from the server).
 - A log line deleted by hand after a grant means the server never sends that entry. The location
   stays in `pickups`; that is harmless and prevents a second grant.
-- Off, every item waits for the server.
 
 ### Location contents
 
 At every slot connection the library sends one `LocationScouts` for all of the slot's locations
 (`create_as_hint` 0: no hints are created) and caches the answer on disk, per seed and slot, as
-`locations-<seed>-<slot>.txt` in `Config::cache_dir` (default: the check log folder).
+`locations-<seed>-<slot>.txt` in `Config::cache_dir` (default: the check log folder). Later
+`LocationInfo` answers (to hint requests) update the entries they name and keep the rest.
 
-`lookup(location)` answers from that cache, offline too: the item and its name (from the data
-package), the receiving player and their name and game, whether it is for this world, and the
-item's flags (progression, useful, trap).
+`lookup(location)` answers from that cache, offline too: the item and its name, the receiving
+player and their name and game, whether it is for this world, and the item's flags
+(progression, useful, trap).
 
 The file is text with a header naming the seed, slot and entry count. A file that is damaged in
 any way (a bad line, a wrong count, a location twice, another seed or slot, cut short) is not
-used at all, and is rewritten at the next connection. It is a snapshot, replaced whole.
+used at all, and is rewritten at the next connection.
+
+### Names
+
+Names come from Archipelago's data packages, one per game. The library only fetches what it
+needs:
+
+- its **own game's** package (names of the items it receives, and of its own locations);
+- the packages of the **games that receive items from this slot's locations** (the names in the
+  location cache, and in `CheckConfirmed`).
+
+Packages are cached in `Config::cache_dir` as `datapackage-<game>.json` (the server's JSON for
+that game). On connecting, a cached package whose checksum matches the room's is used without
+fetching it; the others are fetched after the scout answer shows which games are needed. The own
+game's cached package also names items offline.
+
+Names may arrive after the contents: the scout answer can come before the packages, a package
+may fail to arrive, or the cache may be new. An entry whose name is unknown is stored with an
+empty name, and **filled in as soon as its package is known** (in this session, or a later one,
+which fetches it again). Nothing stays empty for good while the server can still send the
+package. `item_name()`, `location_name()`, `player_name()` and `player_game()` answer from what
+the session knows.
+
+Archipelago has **no item descriptions**: a data package holds item and location names, their
+IDs, name groups and a checksum, nothing else. A mod that wants descriptions has to bring its
+own.
+
+### Hints
+
+`hint_locations(locations)` asks the server to hint locations of this slot, for example the
+contents of a shop when the player opens it. The library:
+
+- sends them as `LocationScouts` with `create_as_hint` 2 (hints are created, and only new ones
+  are announced), all locations asked for since the last turn of the I/O loop in **one**
+  request;
+- leaves out locations that are already hinted on the server (it reads the slot's hints from
+  data storage, `_read_hints_<team>_<slot>`, and follows changes to them), already checked, not
+  this slot's, or already asked for in this connection;
+- waits for a connection, and for the slot's hints to be known, before sending.
+
+Whether to hint at all is the mod's decision; nothing is hinted unless it asks.
 
 ### The item list cache
 
-The library also keeps the slot's item list on disk, `items-<seed>-<slot>.txt` in the same
-folder. It backs pickup grants offline, and it is the old list a re-sync matches against after
+The library also keeps the slot's item list on disk, `items-<seed>-<slot>.txt` in the
+cache folder. It backs pickup grants offline, and it is the old list a re-sync matches against after
 a server rollback.
 
 ```
@@ -222,11 +314,9 @@ entries this save has handled.
 - **Detection:** on every connection (and every list change) the library compares the server's
   list with the binding: if it is shorter than N, or its first N entries don't match the
   fingerprint, the server rolled back. It then emits `event::ServerRollback` once (the save's N,
-  the server's count, whether a re-sync is possible, and a message), and `server_rollback()` is
+  the server's count, and whether a re-sync is possible), and `server_rollback()` is
   true. While it lasts, **no items are given to the save**: no server entries, no retries, no
   pickup grants. Checks are still logged and sent.
-- The message for players: "The server has lost some progress (probably restored from an older
-  backup). Ask the host to restore its latest save, then reconnect."
 - **Clearing it by restoring:** when the host restores the latest save and the game reconnects,
   the list matches the fingerprint again; the library emits `event::ServerRollbackResolved`
   (`by_resync = false`) and items flow as before. Nothing else is needed.
@@ -234,8 +324,8 @@ entries this save has handled.
   would happen (`ResyncPreview`), and `resync()` does it and returns what it did:
   - **matched**: entries of the server's current list that are in the save's old applied prefix,
     by Archipelago identity (finding player, location);
-  - **to grant**: entries of the server's current list that aren't (and entries the save held,
-    which keep their kind and reason);
+  - **to grant**: entries of the server's current list that aren't (held with no reason, for
+    the mod to word; entries the save held keep their kind and reason);
   - **kept**: entries the save applied that the server doesn't have (yet). They go to the
     binding's `pickups` list, so when the server sends them again (the library resends every
     logged check on connect) they are applied silently, not given twice;
@@ -261,7 +351,7 @@ entries this save has handled.
   nothing. A new connection or resend starts over.
 - The old applied prefix comes from the item list cache: whichever file (current or old) has N
   entries whose fingerprint matches the save. If none does (missing, damaged, or cut short
-  before N), the preview's status is `Unavailable`, and only the message remains.
+  before N), the preview's status is `Unavailable`.
 - **Why the fingerprint, and not per-item identities in the save:** a save would have to store an
   identity per received item (tens of thousands in a long multiworld) in every save write, and
   identities can't describe special-location entries anyway. The fingerprint is 8 bytes and
@@ -283,7 +373,13 @@ in a **check log** on disk, one per slot (or per unbound save), outside the save
    `LocationChecks` is idempotent, so there is no separate "unsent" queue.
 4. When the server confirms checks (`checked_locations`, or a `RoomUpdate`), the library records
    `confirmed <location>` lines in the log, so a check's state is known offline too: **pending**
-   while it is logged but not confirmed.
+   while it is logged but not confirmed. Each newly confirmed check raises
+   `event::CheckConfirmed` with the location's contents (item, name, receiver, game, flags):
+   **once per location, ever**. The `confirmed` line is what makes it once: resending the log,
+   reconnecting, another session or another save of the slot don't raise it again. (If the line
+   can't be written before the game quits, the next session raises it once more.) Right after a
+   connection, confirmations wait until the scout answer and the data packages it needs are in,
+   so they carry names; a lost connection releases them with what is known.
 5. Which pickups the world shows as collected comes from the log plus the server's
    `checked_locations` (which also holds checks made by a co-op partner, a release, or an admin),
    never from the save.
@@ -386,38 +482,74 @@ What that protects, exactly:
 There are no checksums or signatures. Archipelago trusts clients anyway (anyone can send
 `LocationChecks` from a script), so the log adds no new way to cheat, and readability wins.
 
+## The session
+
+`gml::archipelago::Session` (`session.hpp`) is the protocol layer, usable on its own:
+
+- **Connecting:** nothing happens until `connect(server, slot_name, password)`, because games
+  differ in when that is. A bare `host[:port]` tries `wss://`, then `ws://`; the port is 38281 if
+  none is given. On every `RoomInfo` the session sends `Connect` (with `items_handling` from its
+  config, the tags from `set_tags()`, and the client version). After a drop it **always
+  reconnects by itself**, with backoff, until `disconnect()`.
+- **Its own I/O thread**, owned by the session: the WebSocket (pings every 25 s, so a
+  connection survives long loading screens in which the game thread doesn't run), JSON parsing,
+  the handshake and reconnects. TLS trusts the platform's roots unless `ca_file` says
+  otherwise.
+- **Events to pull:** `poll()` returns every server packet that matters as data: `RoomInfo`,
+  `Connected`, `Refused`, `Disconnected`, `ItemsReceived`, `LocationInfo`, `LocationsChecked`,
+  `PrintJSON` (typed parts, unfiltered), `Bounced`, `Retrieved`, `SetReply`, `DataPackage`, and
+  `Log` for its own notes and apclientpp's. JSON values are JSON text. No callbacks run mod code.
+- **Plain sends:** `location_checks`, `location_scouts` (with `create_as_hint`),
+  `status_update`, `say`, `set_tags`, `bounce`, `get`, `set`, `set_notify`, `sync`,
+  `request_data_package`. They are queued for the I/O thread and never wait.
+- **Names:** from the data packages it has (cached in `data_package_dir`, or fetched on request).
+
+The client builds on it and keeps the parts that need the correctness rules to itself:
+connecting (a bound save connects as its own slot, a save of another seed doesn't connect at
+all), checks, the goal and scouts. It passes on `Connected`, `Disconnected`, `Refused`,
+`PrintJSON`, `Bounced`, `Retrieved` (except its own), `SetReply` and `Log`, and forwards `say`,
+`set_tags`, `bounce`, `get`, `set` and `set_notify`.
+
 ## Threads
 
-- The network runs on **its own I/O thread**, owned by the library: the WebSocket, JSON parsing,
-  the handshake, automatic replies (resync, resending checks) and reconnects. The connection
-  survives long loading screens, during which the game thread does not run.
-- Every `Client` member function is thread-safe and never waits for the network. Only
-  `load_save`, `check`, `goal`, `preview_resync` and `resync` touch the disk; the I/O thread
-  writes the caches and confirmations.
-- apclientpp's own messages go to `event::Log`, not to stdout.
+- The network runs on the session's I/O thread; the client's bookkeeping for packets runs there
+  too, under the client's lock.
+- Every `Client` and `Session` member function is thread-safe and never waits for the network.
+  Only `load_save`, `check`, `goal`, `preview_resync` and `resync` touch the disk on the caller's
+  thread; `check()` syncs the log to disk before it returns. The I/O thread writes the caches and
+  confirmations.
 
 ## Events
 
-`poll()` returns UI-agnostic events, so a game can show them natively or in an overlay:
+`Client::poll()` returns events with codes and fields only, no text for players:
 
 | Event | When |
 |---|---|
-| `Connected` | slot connected (team, slot, `slot_data` as JSON text) |
+| `Connected` | slot connected (team, slot, seed, slot name, `slot_data` as JSON text, locations) |
 | `Disconnected` | connection lost; the library reconnects by itself |
 | `Refused` | the server refused the slot (wrong name, password, game, version) |
 | `BindProposed` | the unbound save can bind to this slot: confirm or decline |
 | `SaveBound` | the save was bound; store the binding |
-| `BindingProblem` | the save belongs to another seed or slot |
+| `BindingProblem` | the save belongs to another seed or slot (both seeds and slots) |
 | `ServerRollback` | the server's item list no longer matches the save; no items until resolved |
+| `ResyncReady` | during a rollback: the server has processed the resent checks |
 | `ServerRollbackResolved` | the list matches again, or the save was re-synced |
-| `ItemsAvailable` | `pending_items()` has items |
-| `ChecksConfirmed` | the server confirmed logged checks |
+| `CheckConfirmed` | the server confirmed one of this slot's logged checks; once per location, ever |
 | `PickupsConfirmed` | server entries matched pickup grants and were applied silently |
-| `Print` | a chat or server message, as plain text (filtered to this slot, rate limited) |
-| `DeathLink` | another player died (with DeathLink on); our own echoes are filtered out |
-| `Log` | a warning or note for the mod's log |
+| `PrintJSON` | a server message, as typed parts, unfiltered |
+| `Bounced` | a Bounce for this slot (DeathLink and the like) |
+| `Retrieved`, `SetReply` | answers to the mod's data storage requests |
+| `Log` | a warning or note for the mod's log (the only text, and not for players) |
+
+Items are pulled (`pending_items`, `pending_count`), so there is no event for them.
 
 # Part 2: the integration contract
+
+## Connecting
+
+- The integration **MUST** call `connect()` when the game is ready to connect; the library
+  doesn't connect by itself. Before or after loading a save both work.
+- It **MUST NOT** reconnect on its own after a drop; the library does.
 
 ## Saves
 
@@ -432,8 +564,8 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
   step with the save on a crash; an integration that has to use one **MUST** document that risk.
 - It **MUST** answer `BindProposed` with `confirm_bind()` or `decline_bind()` (for example from a
   prompt: "Bind this save to Player in this multiworld?"), unless it sets `confirm_bind = false`.
-- It **MUST** show `BindingProblem` events to the player. It **MUST NOT** try to work around a
-  refused save (for example by rebinding it silently).
+- It **MUST** show `BindingProblem` events to the player, in its own words. It **MUST NOT** try
+  to work around a refused save (for example by rebinding it silently).
 - It **MUST NOT** edit the binding's fields itself, other than storing and restoring it.
 
 ## Items
@@ -457,17 +589,19 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
   the truth that can drift.
 - It **MAY** offer a "re-apply unique items" action for support, walking `received_items()` and
   making sure the player has every unique item in it.
-- It **SHOULD** turn `grant_own_items_at_pickup` off if the moment of a pickup isn't a safe point
-  to apply items in that game, or if the game prefers that every item comes from the server. It
-  then **SHOULD** tell the player that own-world items arrive on connection.
-- When the option is on, the item a pickup grants **MUST** be the one `pending_items()` offers,
-  not the game's own vanilla item for that location.
+- It **MUST** apply Found items at its own safe point, like any other item, and hold them with
+  `mark_held` if it can't apply them yet.
+- The item a pickup grants **MUST** be the one `pending_items()` offers, not the game's own
+  vanilla item for that location, unless the game gives the own-world item itself: then the
+  check **MUST** be reported with `OwnItem::AlreadyGiven`, so it isn't given twice.
 
 ## Server rollback
 
 - The integration **SHOULD** show the rollback state to the player while `server_rollback()` is
-  true (from `event::ServerRollback` until `event::ServerRollbackResolved`), with the event's
-  message or its own wording of it, so that items not arriving never looks like a bug.
+  true (from `event::ServerRollback` until `event::ServerRollbackResolved`), in its own words
+  (for example: "The server has lost some progress, probably restored from an older backup. Ask
+  the host to restore its latest save, then reconnect."), so that items not arriving never looks
+  like a bug.
 - It **MAY** offer a re-sync. How to surface it, and whether to offer it at all, is the mod's
   decision. It **SHOULD** offer it only after `event::ResyncReady`, and **MUST NOT** wait
   on a timer instead. If it does, it **SHOULD** show `preview_resync()` first (what will be granted, what
@@ -496,10 +630,19 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
 - It **MAY** use `lookup(location)` to show what a location holds (on the map, in a tooltip,
   before a pickup). Whether and how to show it, and whether to hide other players' items, is the
   mod's decision.
+- It **MAY** call `hint_locations()` when the player sees what a set of locations holds (a
+  shop's stock), so their receivers learn where their items are.
+- It **MAY** show `CheckConfirmed` as "sent X to Y"; it is raised once per location, so it needs
+  no de-duplication of its own.
+- It decides which `PrintJSON` messages to show and how to render them. In a big multiworld most
+  are about other players; a mod **SHOULD** filter and rate-limit them so they don't flood the
+  screen. Names for items of games the library didn't fetch packages for are unknown; show the
+  ID or leave such messages out.
 - How all of this is shown (an overlay, the game's own menus, notifications) is the mod's
   decision.
 
 ## Not built yet
 
 - Skipping still-unsent entries by mod version (the log records the version so this can come).
-- Hints and data storage.
+- Names for games that neither send nor receive items through this slot (their data packages
+  aren't fetched).

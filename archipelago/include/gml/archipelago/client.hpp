@@ -1,7 +1,8 @@
-// The Archipelago client: one connection to one slot, its network on its own thread.
-// See SPEC.md for what it promises and what a game integration must do. Every member function
-// is thread-safe and never waits for the network; the game normally calls them all from its own
-// thread.
+// The Archipelago client: a session (session.hpp) for one slot, with Archipelago's correctness
+// rules enforced: checks logged before they are sent, saves bound to their slot, items handed out
+// exactly once per save, server rollbacks detected. See SPEC.md for what it promises and what a
+// game integration must do. Every member function is thread-safe and never waits for the
+// network; the game normally calls them all from its own thread.
 #pragma once
 
 #include <cstdint>
@@ -16,46 +17,26 @@
 #include "item_list_cache.hpp"
 #include "items.hpp"
 #include "location_cache.hpp"
+#include "session.hpp"
 
 namespace gml::archipelago {
 
 struct Config {
-  std::string game;  // the apworld's game name, exactly
-  // host[:port] (tries wss://, then ws://; port 38281 if none), or a ws:// or wss:// URL
-  std::string server = "localhost:38281";
-  std::string slot_name;  // for an unbound save; a bound save connects as its own slot
-  std::string password;
+  std::string game;                   // the apworld's game name, exactly
   std::string uuid;                   // optional; reported to the server only
   std::string mod_version;            // recorded with every logged check
   int client_version[3] = {0, 6, 8};  // the Archipelago version the mod supports
-  bool death_link = false;
   // TLS trust: "" picks the platform's roots (the Windows store, or a CA bundle elsewhere),
   // a path to a PEM bundle, or "NONE" to skip verification (testing only).
   std::string ca_file;
   // Where check logs live. Required. The convention is an "archipelago" folder beside the
   // game's saves.
   std::filesystem::path check_log_dir;
-  // Where the location cache lives; empty: check_log_dir.
+  // Where the location, item list and data package caches live; empty: check_log_dir.
   std::filesystem::path cache_dir;
   // An unbound save binds to the first slot it connects to only after confirm_bind() (on
   // event::BindProposed). Off: it binds at once.
   bool confirm_bind = true;
-  // Own-world items at pickup: when a bound save checks a location whose scouted item is for
-  // this slot, the item is offered at once (ItemBatch::Mode::Found) instead of waiting for the
-  // server. Off: every item waits for the server. See SPEC.md.
-  bool grant_own_items_at_pickup = true;
-  // Prints (event::Print) for the UI. In a big multiworld most messages are about other
-  // players; by default only those that involve this slot are passed on, at most
-  // `prints_per_second` on average (bursts of twice that), with a note of how many were dropped.
-  bool print_others_items = false;
-  int prints_per_second = 5;
-};
-
-enum class ConnectionState {
-  Disconnected,  // not connected; retrying with backoff unless stopped
-  Connecting,    // socket open, waiting for the room / handshake
-  Connected,     // slot connected
-  Refused,       // the server refused the slot; change the settings and connect() again
 };
 
 enum class CheckResult {
@@ -65,15 +46,13 @@ enum class CheckResult {
   NoSave,        // no save loaded: ignored
 };
 
+// Who gives the own-world item at a checked location (see SPEC.md, "Own-world items at pickup").
+enum class OwnItem {
+  Deliver,       // the library: it is offered as a Found item
+  AlreadyGiven,  // the game already gave it (a native pickup left in place): nothing is offered
+};
+
 namespace event {
-struct Connected {
-  int team = 0, slot = 0;
-  std::string slot_data;  // JSON text
-};
-struct Disconnected {};
-struct Refused {
-  std::vector<std::string> errors;  // InvalidSlot, InvalidPassword, ...
-};
 // The unbound save can bind to this slot: answer with confirm_bind() or decline_bind().
 struct BindProposed {
   std::string seed;
@@ -86,12 +65,14 @@ struct SaveBound {
   SaveBinding binding;
   size_t merged_checks = 0;
 };
+// The loaded save belongs to another multiworld or slot: nothing is sent or received for it.
 struct BindingProblem {
   enum class Kind {
     SeedMismatch,  // the server hosts another multiworld
     SlotMismatch,  // the connection is another slot
   } kind;
-  std::string message;  // for the player
+  std::string save_seed, server_seed;
+  int save_slot = -1, server_slot = -1;
 };
 // The server's item list no longer matches what this save has received: its progress went
 // backwards (restored from an older backup, or re-hosted without its save). No items are given
@@ -101,7 +82,6 @@ struct ServerRollback {
   int64_t save_items = 0;         // entries this save has handled (N)
   int64_t server_items = 0;       // entries in the server's list now
   bool resync_available = false;  // the old list is on disk, so resync() can work
-  std::string message;            // for the player
 };
 // During a rollback: the server has processed every check the client resent, so the items for
 // them are in its list and preview_resync() is meaningful (it reports NotReady before this).
@@ -112,36 +92,26 @@ struct ResyncReady {
 struct ServerRollbackResolved {
   bool by_resync = false;
 };
-struct ItemsAvailable {
-  size_t count = 0;
-};
-struct ChecksConfirmed {
-  std::vector<int64_t> locations;
+// The server confirmed one of this slot's logged checks. Once per location, ever: the
+// confirmation is written to the check log, so resends, reconnects and later sessions don't
+// raise it again.
+struct CheckConfirmed {
+  int64_t location = 0;
+  std::optional<LocationContents> contents;  // what was there and for whom, if scouted
 };
 // The server's entries for items granted at pickup arrived and were applied without granting
 // them again: no notification for them. Store client.binding() with the next save.
 struct PickupsConfirmed {
   std::vector<Item> items;
 };
-struct Print {
-  std::string text;
-  std::string type;  // PrintJSON type (ItemSend, Chat, ...), empty for the library's own notes
-};
-struct DeathLink {
-  std::string source, cause;
-  double time = 0;
-};
-struct Log {
-  enum class Level { Info, Warning, Error } level;
-  std::string text;
-};
 }  // namespace event
 
+// Session events the client passes on (the others it handles itself), and its own.
 using Event =
     std::variant<event::Connected, event::Disconnected, event::Refused, event::BindProposed,
                  event::SaveBound, event::BindingProblem, event::ServerRollback, event::ResyncReady,
-                 event::ServerRollbackResolved, event::ItemsAvailable, event::ChecksConfirmed,
-                 event::PickupsConfirmed, event::Print, event::DeathLink, event::Log>;
+                 event::ServerRollbackResolved, event::CheckConfirmed, event::PickupsConfirmed,
+                 event::PrintJSON, event::Bounced, event::Retrieved, event::SetReply, event::Log>;
 
 struct CheckInfo {
   int64_t location = 0;
@@ -157,15 +127,16 @@ struct HeldItem {
 
 class Client {
  public:
-  // Starts the I/O thread and connects to config.server.
+  // Starts the I/O thread. Doesn't connect: call connect() when the game is ready to.
   explicit Client(Config config);
   ~Client();  // disconnects and joins the I/O thread
   Client(const Client&) = delete;
   Client& operator=(const Client&) = delete;
 
-  // Connect to another server or slot (or again after Refused). Empty strings keep the current
-  // values.
-  void connect(std::string server = {}, std::string slot_name = {}, std::string password = {});
+  // host[:port] (tries wss://, then ws://; port 38281 if none), or a ws:// or wss:// URL. A bound
+  // save connects as its own slot, whatever `slot_name` says. After a drop the client
+  // reconnects by itself until disconnect().
+  void connect(std::string server, std::string slot_name, std::string password = {});
   void disconnect();
   ConnectionState state() const;
 
@@ -176,7 +147,7 @@ class Client {
   // What to store in the save, written in the same save write as the items' effects.
   SaveBinding binding() const;
   void confirm_bind();
-  void decline_bind();  // stays unbound; proposed again on the next connection
+  void decline_bind();  // stays unbound; proposed again on the next connect()
 
   std::vector<Event> poll();
 
@@ -191,6 +162,13 @@ class Client {
   // flowing; it is offered again after retry_held() and in the next session.
   bool mark_held(int64_t index, HoldKind kind, std::string reason);
   void retry_held();  // at a safe point the game chooses
+  // The game granted a Found item (index -1) from location `location`.
+  bool mark_found(int64_t location);
+  std::vector<HeldItem> held_items() const;
+  // Whether the loaded save has received entry `index` (applied, not held).
+  bool received(int64_t index) const;
+  // The slot's whole item list as known this session (empty if the loaded save doesn't match).
+  std::vector<Item> received_items() const;
 
   // After event::ServerRollback: whether it is still on.
   bool server_rollback() const;
@@ -201,27 +179,41 @@ class Client {
   // (as Retry). Returns what it did; nothing changes unless the status is Available. Store
   // client.binding() with the next save.
   ResyncPreview resync();
-  // The game granted a Found item (index -1) from location `location`.
-  bool mark_found(int64_t location);
-  std::vector<HeldItem> held_items() const;
-  // Whether the loaded save has received entry `index` (applied, not held).
-  bool received(int64_t index) const;
-  // The slot's whole item list as known this session (empty if the loaded save doesn't match).
-  std::vector<Item> received_items() const;
 
-  // What one of this slot's locations holds, from the scout at connect (cached on disk, so it
-  // works offline once the slot has connected).
-  std::optional<LocationContents> lookup(int64_t location) const;
-
-  CheckResult check(int64_t location);
+  // The player reached a location: logged, then sent. An own-world item there is offered as a
+  // Found item, unless the game says it already gave it.
+  CheckResult check(int64_t location, OwnItem own_item = OwnItem::Deliver);
   void goal();
   bool collected(int64_t location) const;          // logged, or checked on the server
   std::vector<int64_t> missing_locations() const;  // known once connected
   std::vector<CheckInfo> checks() const;
   size_t pending_check_count() const;
 
+  // What one of this slot's locations holds, from the scout at connect (cached on disk, so it
+  // works offline once the slot has connected). Names are filled in once the data packages
+  // they need are known.
+  std::optional<LocationContents> lookup(int64_t location) const;
+  // Makes the server hint these locations (LocationScouts with create_as_hint 2: a shop's
+  // contents shown to their receivers). Batched; locations already checked or hinted on the
+  // server, or asked for before in this connection, are left out. Waits for a connection.
+  void hint_locations(std::vector<int64_t> locations);
+
+  // Names from the data packages the client keeps: its own game's, and those of the games that
+  // receive items from this slot's locations. `game` empty: the own game.
+  std::optional<std::string> item_name(int64_t item, std::string game = {}) const;
+  std::optional<std::string> location_name(int64_t location, std::string game = {}) const;
+  std::string player_name(int slot) const;
+  std::string player_game(int slot) const;
+
+  // The rest of the protocol, as Session has it (checks, scouts, status and connecting are
+  // the client's own).
   void say(std::string text);
-  void send_death(std::string cause);
+  void set_tags(std::vector<std::string> tags);
+  void bounce(std::string data_json, std::vector<std::string> games = {},
+              std::vector<int> slots = {}, std::vector<std::string> tags = {});
+  void get(std::vector<std::string> keys, std::string extras_json = "{}");
+  void set(std::string key, std::string default_json, bool want_reply, std::string operations_json);
+  void set_notify(std::vector<std::string> keys);
 
  private:
   struct Impl;

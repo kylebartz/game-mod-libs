@@ -132,20 +132,6 @@ uint64_t fingerprint_step(uint64_t fp, const Item& item) {
   return fp;
 }
 
-std::vector<std::pair<int64_t, int64_t>> count_by_item(std::span<const Item> items) {
-  std::vector<std::pair<int64_t, int64_t>> counts;
-  std::unordered_map<int64_t, size_t> at;
-  for (const auto& item : items) {
-    auto [it, added] = at.try_emplace(item.item, counts.size());
-    if (added) {
-      counts.emplace_back(item.item, 1);
-    } else {
-      ++counts[it->second].second;
-    }
-  }
-  return counts;
-}
-
 uint64_t fingerprint(std::span<const Item> items) {
   uint64_t fp = 0;
   for (const auto& i : items) fp = fingerprint_step(fp, i);
@@ -166,7 +152,6 @@ ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
   }
   if (old_list.size() < n || fingerprint(old_list.first(n)) != save.fingerprint) {
     p.status = ResyncPreview::Status::Unavailable;
-    p.reason = "the item list this save was built from is not on disk (missing or damaged)";
     return plan;
   }
   p.status = ResyncPreview::Status::Available;
@@ -204,7 +189,7 @@ ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
   std::map<int64_t, int64_t> special_used, special_server;
   auto grant = [&](const Item& e, const HeldEntry* was) {
     p.to_grant.push_back(e);
-    HeldEntry h{e.index, HoldKind::Temporary, "re-sync after a server rollback"};
+    HeldEntry h{e.index, HoldKind::Temporary, {}};  // no reason: the mod words it
     if (was) h = {e.index, was->kind, was->reason};
     b.held.push_back(std::move(h));
   };
@@ -243,7 +228,7 @@ ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
     } else if (auto g = ahead.find(key); g != ahead.end()) {
       auto had = g->second.item;
       ahead.erase(g);
-      if (had == e.item) {
+      if (had == e.item || had == 0) {  // 0: the game gave whatever was there
         p.matched.push_back(e);
       } else {
         other_item(e, had);
@@ -517,6 +502,18 @@ bool ItemTracker::mark_found(int64_t location) {
   return false;
 }
 
+bool ItemTracker::given_by_game(int64_t location, int64_t item) {
+  int player = binding_.bound() ? binding_.slot : -1;
+  std::erase_if(found_, [&](const Item& f) { return f.location == location; });
+  if (binding_.picked_up(player, location)) return true;
+  if (binding_.bound() && ledger_.known() && verify() == Verdict::Ok &&
+      has_own_entry_below_n(location)) {
+    return false;
+  }
+  binding_.pickups.push_back({player, location, item});
+  return true;
+}
+
 // Server entries for this slot's own pickups: one that is next (at N) and matches what was
 // granted counts as applied without granting it again. One with another item is offered
 // normally (the server's item is granted too) and reported. A find not applied yet gives way
@@ -538,7 +535,7 @@ void ItemTracker::absorb() {
       return p.player == e.player && p.location == e.location;
     });
     if (it == pickups.end()) return;
-    if (it->item != e.item) {
+    if (it->item != 0 && it->item != e.item) {
       warnings_.push_back("the server's item " + std::to_string(e.item) + " from location " +
                           std::to_string(e.location) + " of player " + std::to_string(e.player) +
                           " is not the item " + std::to_string(it->item) +

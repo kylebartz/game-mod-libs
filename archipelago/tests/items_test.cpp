@@ -206,12 +206,6 @@ TEST(tracker_crash_mid_batch_replays_from_the_save) {
   CHECK(again.take(64).items.front().index == 500);
 }
 
-TEST(count_by_item_keeps_first_appearance_order) {
-  auto items = packet(0, {5, 3, 5, 5, 9, 3});
-  auto counts = gml::archipelago::count_by_item(items);
-  CHECK(counts == (std::vector<std::pair<int64_t, int64_t>>{{5, 3}, {3, 2}, {9, 1}}));
-}
-
 TEST(binding_round_trips) {
   SaveBinding b = SaveBinding::create();
   CHECK(b.save_id.size() == 16 && !b.bound());
@@ -557,4 +551,60 @@ TEST(pending_doesnt_count_a_find_twice) {
   std::vector<Item> entry{own(1, 9, 500)};
   t.on_received(1, entry);
   CHECK(t.pending() == 1);
+}
+
+// ---------------------------------------------------------------- the game gave the item itself
+
+TEST(game_given_item_is_recorded_and_never_offered) {
+  auto t = connected(save_after({1, 2}, 2), {1, 2});
+  CHECK(t.given_by_game(500, 9));
+  CHECK(t.take(10).items.empty() && t.pending() == 0);  // nothing to give
+  CHECK(t.binding().pickups.size() == 1 && t.binding().pickups[0].item == 9);
+  CHECK(!t.found(500, 9, 1, 0));  // a later grant attempt (at load) is left out too
+
+  std::vector<Item> entry{own(2, 9, 500)};
+  t.on_received(2, entry);
+  CHECK(t.take(10).items.empty());  // the server's entry is applied silently
+  CHECK(t.binding().applied_count == 3 && t.binding().pickups.empty());
+  CHECK(t.take_absorbed().size() == 1 && t.take_warnings().empty());
+}
+
+TEST(game_given_item_replaces_a_find_not_granted_yet) {
+  auto t = connected(save_after({1}, 1), {1});
+  CHECK(t.found(500, 9, 1, 0));
+  CHECK(t.given_by_game(500, 9));
+  CHECK(t.take(10).items.empty() && t.pending() == 0);
+}
+
+TEST(game_given_item_unknown_matches_whatever_the_server_has) {
+  auto t = connected(save_after({1}, 1), {1});
+  CHECK(t.given_by_game(500, 0));  // not scouted: the item isn't known
+  std::vector<Item> entry{own(1, 42, 500)};
+  t.on_received(1, entry);
+  CHECK(t.take(10).items.empty() && t.binding().applied_count == 2);
+  CHECK(t.take_warnings().empty());
+}
+
+TEST(game_given_item_while_unbound_is_kept_for_the_slot) {
+  ItemTracker t;
+  t.load(SaveBinding::create());
+  CHECK(t.given_by_game(500, 0));
+  CHECK(t.binding().pickups.size() == 1 && t.binding().pickups[0].player == -1);
+  auto back = SaveBinding::decode(t.binding().encode());
+  CHECK(back && back->pickups.size() == 1 && back->pickups[0].player == -1);
+}
+
+TEST(game_given_item_the_save_already_has_is_not_recorded) {
+  auto list = packet(0, {1});
+  list.push_back(own(1, 9, 500));
+  ItemTracker t;
+  SaveBinding b = SaveBinding::create();
+  b.seed = "1";
+  b.slot = 1;
+  for (const auto& i : list) b.fingerprint = gml::archipelago::fingerprint_step(b.fingerprint, i);
+  b.applied_count = 2;
+  t.load(b);
+  t.on_connected();
+  t.on_received(0, list);
+  CHECK(!t.given_by_game(500, 9) && t.binding().pickups.empty());
 }

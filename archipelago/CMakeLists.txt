@@ -108,17 +108,24 @@ else()
 endif()
 gml_archipelago_quiet(gml_archipelago_ixwebsocket)
 
-# --- the client: apclientpp over IXWebSocket, on its own I/O thread ---
+# --- the session: apclientpp over IXWebSocket, on its own I/O thread ---
+add_library(gml_archipelago_session STATIC src/session.cpp)
+add_library(gml::archipelago-session ALIAS gml_archipelago_session)
+# src/wswrap first: our wswrap.hpp replaces apclientpp's websocketpp-based one.
+target_include_directories(gml_archipelago_session PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/wswrap ${gml_archipelago_apclientpp_SOURCE_DIR} ${gml_archipelago_json_SOURCE_DIR}/include)
+target_link_libraries(gml_archipelago_session PUBLIC gml_archipelago_core PRIVATE gml_archipelago_ixwebsocket)
+if(WIN32)
+  target_compile_definitions(gml_archipelago_session PRIVATE NOMINMAX)
+  target_link_libraries(gml_archipelago_session PRIVATE shell32 ole32)
+endif()
+gml_archipelago_warnings(gml_archipelago_session)
+
+# --- the client: the session and the core, with the correctness rules between them ---
 add_library(gml_archipelago_client STATIC src/client.cpp)
 add_library(gml::archipelago ALIAS gml_archipelago_client)
-# src/wswrap first: our wswrap.hpp replaces apclientpp's websocketpp-based one.
-target_include_directories(gml_archipelago_client PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/wswrap ${gml_archipelago_apclientpp_SOURCE_DIR} ${gml_archipelago_json_SOURCE_DIR}/include)
-target_link_libraries(gml_archipelago_client PUBLIC gml_archipelago_core PRIVATE gml_archipelago_ixwebsocket)
-if(WIN32)
-  target_compile_definitions(gml_archipelago_client PRIVATE NOMINMAX)
-  target_link_libraries(gml_archipelago_client PRIVATE shell32 ole32)
-endif()
+target_include_directories(gml_archipelago_client PRIVATE ${gml_archipelago_json_SOURCE_DIR}/include)
+target_link_libraries(gml_archipelago_client PUBLIC gml_archipelago_session gml_archipelago_core)
 gml_archipelago_warnings(gml_archipelago_client)
 
 if(GML_BUILD_EXAMPLES)

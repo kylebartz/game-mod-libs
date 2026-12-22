@@ -35,12 +35,13 @@ struct HeldEntry {
 };
 
 // An item the save has ahead of the server's entry for it: an own-world item granted when the
-// player picked it up (see SPEC.md, "Own-world items at pickup"), or one the save kept through a
-// re-sync. When the server's entry with this (player, location) comes, it is applied silently.
+// player picked it up (by the library, or by the game itself; see SPEC.md, "Own-world items at
+// pickup"), or one the save kept through a re-sync. When the server's entry with this (player,
+// location) comes, it is applied silently.
 struct PickupGrant {
-  int player = 0;  // the slot that found it
+  int player = 0;  // the slot that found it (-1: the save's slot, once it is bound)
   int64_t location = 0;
-  int64_t item = 0;
+  int64_t item = 0;  // 0: whichever item the server has there (the game gave it, unscouted)
 };
 
 // What the game stores in its save, written in the same save write as the items' effects.
@@ -90,13 +91,12 @@ struct ResyncPreview {
                          // again because the save held one like it)
   };
   Status status = Status::NotNeeded;
-  std::string reason;                 // why it is unavailable
   std::vector<Item> matched;          // server entries the save has already applied
   std::vector<Item> to_grant;         // server entries the save doesn't have: delivered as Retry
   std::vector<Item> kept;             // applied by the save, not on the server (yet): kept, and
                                       // applied silently when the server sends them again
   std::vector<Count> unmatched;       // special-location items whose counts differ: reported only
-  std::vector<std::string> warnings;  // the same identity with another item, ...
+  std::vector<std::string> warnings;  // for the mod's log: the same identity with another item, ...
 };
 
 struct ResyncPlan {
@@ -123,10 +123,6 @@ struct ItemBatch {
   std::vector<Item> items;  // in index order
   size_t remaining = 0;     // still to offer after this batch (of any mode)
 };
-
-// Counts a run of items per item id, in order of first appearance, so a game can add 37 of one
-// item in one call. Use the entries themselves where order matters (progressive items).
-std::vector<std::pair<int64_t, int64_t>> count_by_item(std::span<const Item> items);
 
 // The session's copy of the server's list, rebuilt from ReceivedItems packets.
 class ItemLedger {
@@ -211,6 +207,11 @@ class ItemTracker {
   bool found(int64_t location, int64_t item, int receiver, unsigned flags);
   // The game granted a Found item: it is recorded in the save's pickups.
   bool mark_found(int64_t location);
+  // The game itself gave the own-world item at `location` (`item`, or 0 if it isn't known):
+  // recorded in the save's pickups like a grant, and nothing is offered for it. For an unbound
+  // save it is recorded for the slot the save binds to. False if the save already has the
+  // server's entry for it.
+  bool given_by_game(int64_t location, int64_t item);
   // Server entries applied silently because they matched a pickup grant, since the last call.
   std::vector<Item> take_absorbed();
   std::vector<std::string> take_warnings();

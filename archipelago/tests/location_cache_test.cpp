@@ -69,3 +69,34 @@ TEST(location_cache_rejects_a_damaged_file) {
   CHECK(!cache.load(path, "9", 1) && cache.size() == 0);
   std::filesystem::remove_all(dir);
 }
+
+TEST(location_cache_fills_names_that_come_late) {
+  LocationCache cache;  // in memory
+  std::string error;
+  CHECK(cache.store({{1, 7, 1, 0, true, "", "P", "Mine"}, {2, 8, 2, 0, false, "", "O", "Theirs"}},
+                    error));
+  CHECK((cache.games_without_names() == std::vector<std::string>{"Mine", "Theirs"}));
+  auto names = [](int64_t item, const std::string& game) -> std::optional<std::string> {
+    if (game == "Mine" && item == 7) return "Sword";
+    return std::nullopt;  // the other game's package is missing
+  };
+  CHECK(cache.fill_names(names) == 1);
+  CHECK(cache.lookup(1)->item_name == "Sword" && cache.lookup(2)->item_name.empty());
+  CHECK(cache.games_without_names() == std::vector<std::string>{"Theirs"});
+  // the missing package comes later: the name is filled then
+  CHECK(cache.fill_names([](int64_t, const std::string& game) -> std::optional<std::string> {
+    return game == "Theirs" ? std::optional<std::string>("Bow") : std::nullopt;
+  }) == 1);
+  CHECK(cache.lookup(2)->item_name == "Bow" && cache.games_without_names().empty());
+}
+
+TEST(location_cache_merge_keeps_other_locations_and_known_names) {
+  LocationCache cache;
+  std::string error;
+  CHECK(cache.store({{1, 7, 1, 0, true, "Sword", "P", "G"}, {2, 8, 2, 0, false, "Bow", "O", "G"}},
+                    error));
+  // a partial answer (a hint scout) without names: the rest stays, names learned before too
+  CHECK(cache.merge({{2, 8, 2, 0, false, "", "O", "G"}}, error));
+  CHECK(cache.size() == 2 && cache.lookup(1)->item_name == "Sword");
+  CHECK(cache.lookup(2)->item_name == "Bow");
+}

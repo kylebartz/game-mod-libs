@@ -4,7 +4,9 @@
 # connected, a held item retried next session, a declined bind, a new save played offline and
 # bound later, offline checks with own-world grants at pickup, a server restart, an older save,
 # a save from another seed, and a server restored from an older backup: detected, cleared by
-# restoring the newer backup, and re-synced.
+# restoring the newer backup, and re-synced. Then a two-player seed: hints for the other
+# player's items at our locations, names that arrive late, a check confirmed once, and an
+# own-world item the game gave itself.
 #
 #   smoke-test.sh [path to gml-archipelago-smoke]
 #
@@ -171,12 +173,13 @@ expect "$log" "check [0-9]+: sending" "the check was sent"
 expect "$log" "apply found: 1 items from entry -1" "its own-world item was granted at pickup"
 expect "$log" "event: pickup confirmed: entry 2 " "the server's entry for it was absorbed"
 expect_not "$log" "apply (live|catch-up): 1 items from entry 2" "and not granted again"
-expect "$log" "event: checks confirmed" "the server confirmed the check"
+expect "$log" "event: check confirmed [0-9]+: item [0-9]+ \".+\" for Player \(APQuest\)" \
+  "the server confirmed the check, with what was there"
 expect "$log" "^applied_count: 3$" "applied_count is 3"
 expect "$log" "^pickups: 0$" "no pickup waits for the server"
 expect "$log" "^held item: entry 0 item [0-9]+: smoke: inventory full$" "the held item is listed"
 expect "$log" "^pending items: 0$" "the held item isn't offered again this session"
-expect "$log" "^lookup [0-9]+: .+ for Player \(own world\)" "lookup names what a location holds"
+expect "$log" "^lookup [0-9]+: .+ for Player \(APQuest, own world\)" "lookup names what a location holds"
 expect_file "$logs/slot-*-1.checks" "the slot's check log exists"
 expect_file "$logs/locations-*-1.txt" "the scout was cached"
 expect_file "$logs/items-*-1.txt" "the item list was cached"
@@ -216,14 +219,14 @@ expect "$log" "apply found: 1 items from entry -1" "its own-world item is grante
 expect "$log" "^pickups: 1$" "the grant is recorded in the save"
 expect "$log" "^applied_count: 3$" "the server's list hasn't moved"
 expect "$log" "logged check $offline_check: pending" "the check is pending"
-expect "$log" "^lookup [0-9]+: .+ \(own world\)" "lookup works offline"
+expect "$log" "^lookup [0-9]+: .+ own world\)" "lookup works offline"
 echo "  check log:"
 sed 's/^/  > /' "$logs"/slot-*.checks
 
 start_server 2 "$multidata"  # from its .apsave
 run "after restart" --save "$save" --apply all --wait 4
 log=$work/"after restart".log
-expect "$log" "event: checks confirmed .*$offline_check" "the offline check was sent on connect"
+expect "$log" "event: check confirmed $offline_check: " "the offline check was sent on connect"
 expect "$log" "event: pickup confirmed: entry 3 item [0-9]+ location $offline_check" \
   "the server's entry matched the pickup grant"
 expect_not "$log" "apply (live|catch-up)" "nothing was granted twice"
@@ -266,7 +269,7 @@ start_server 3 "$multidata"
 run "more checks" --save "$save" --check "$check_a" --apply all --wait 3
 log=$work/"more checks".log
 expect "$log" "^applied_count: 6$" "applied_count is 6"
-run "unapplied check" --save "$save" --check "$check_b" --apply 0 --no-pickup-grants --wait 3
+run "unapplied check" --save "$save" --check "$check_b" --apply 0 --wait 3
 log=$work/"unapplied check".log
 expect "$log" "^pending items: 1$" "its item waits"
 stop_server
@@ -281,7 +284,7 @@ restore() {  # restore <server name> <backup>: the server comes back from a back
 restore 4 "$work/early.apsave"
 echo "== rollback, then the newer backup restored"
 "${smoke[@]}" --server "ws://127.0.0.1:$port" --game APQuest --slot Player --dir "$logs" \
-  --save "$save" --apply 0 --no-pickup-grants --wait 60 --until-resolved \
+  --save "$save" --apply 0 --wait 60 --until-resolved \
   >"$work/rollback.log" 2>&1 &
 smoke_pid=$!
 # once the client has seen the rollback and the probe's reply, the newer backup comes back
@@ -294,7 +297,6 @@ sed 's/^/  | /' "$work/rollback.log"
 log=$work/rollback.log
 expect "$log" "event: server rollback: save 6 items, server 6, re-sync available, pending items 0" \
   "the rollback is detected and stops items"
-expect "$log" "The server has lost some progress" "with a message for the player"
 expect "$log" "event: server rollback resolved \(the server matches again\)" \
   "restoring the newer backup clears it without a re-sync"
 expect "$log" "^applied_count: 6$" "the save is unchanged"
@@ -303,9 +305,9 @@ expect_file "$logs/items-*-1.old-1.txt" "the old item list was kept"
 stop_server
 
 restore 6 "$work/early.apsave"
-# (without pickup grants, the item the save never applied would be granted at load instead, and
-# then matched as a pickup by the re-sync)
-run "resync" --save "$save" --resync --apply all --no-pickup-grants --wait 8
+# (items only once connected: offline, the item the save never applied would be granted at
+# load from its logged check, and then matched as a pickup by the re-sync)
+run "resync" --save "$save" --resync --apply all --apply-online --wait 8
 log=$work/resync.log
 expect "$log" "event: server rollback: save 6 items" "the rollback is detected again"
 expect "$log" "^event: resync ready \(available\)$" "the library says when it is ready"
@@ -320,6 +322,79 @@ expect "$log" "event: server rollback resolved \(re-synced\)" "and cleared the r
 expect "$log" "apply retry: 1 items from entry" "the one item was given"
 expect "$log" "^applied_count: 8$" "the save matches the server's list"
 expect "$log" "^pending items: 0$" "nothing else is pending"
+stop_server
+
+# Two players: hints for another player's items at our locations (as a shop would), names that
+# arrive late, a confirmation raised once, and an own-world item the game gave itself.
+echo "== generating two players"
+mkdir -p "$work/players2" "$work/saves2/archipelago"
+printf 'name: Player\ngame: APQuest\nAPQuest: {}\n' >"$work/players2/player.yaml"
+printf 'name: Other\ngame: APQuest\nAPQuest: {}\n' >"$work/players2/other.yaml"
+(cd "$work" && ap Generate --player_files_path players2 --outputpath out2 --seed 2 </dev/null \
+  >generate2.log 2>&1) || { cat "$work/generate2.log"; exit 1; }
+multidata2=$(ls "$work"/out2/AP_*.zip)
+logs2=$work/saves2/archipelago
+run2() {  # run2 <name> args...: like run, for the two-player seed
+  local name=$1
+  shift
+  echo "== $name"
+  "${smoke[@]}" --server "ws://127.0.0.1:$port" --game APQuest --slot Player --dir "$logs2" \
+    --bind auto "$@" >"$work/$name.log" 2>&1 || true
+  sed 's/^/  | /' "$work/$name.log"
+}
+start_server 7 "$multidata2"
+save4=$work/saves2/save.txt
+run2 "2p hints" --save "$save4" --hint others --lookup --apply all --wait 4
+log=$work/"2p hints".log
+expect "$log" "^lookup [0-9]+: .+ for Other \(APQuest, another world\)" \
+  "some of our locations hold the other player's items, named"
+expect "$log" "^hint: [0-9]" "hints were asked for them"
+expect "$log" "^log: asking the server to hint [0-9]+ locations$" "in one request"
+if [[ $(grep -c "asking the server to hint" "$log") == 1 ]]; then
+  echo "  ok: asked once though asked twice"
+else
+  echo "  FAILED: asked once though asked twice"
+  failures=$((failures + 1))
+fi
+expect "$log" "^print \[Hint\]: .*Other's .+ is at .+ in Player's World" "the server announced the hints"
+expect_file "$logs2/datapackage-APQuest.json" "the data package is cached"
+other_check=$(sed -nE 's/^lookup ([0-9]+): .+ for Other .*/\1/p' "$log" | head -1)
+own_check=$(sed -nE 's/^lookup ([0-9]+): .+ for Player .*/\1/p' "$log" | head -1)
+
+run2 "2p hints again" --save "$save4" --hint others --apply all --wait 3
+log=$work/"2p hints again".log
+expect "$log" "^hint: [0-9]" "hints were asked for again"
+expect_not "$log" "asking the server to hint" "but none is sent: the server has them"
+stop_server
+
+run2 "2p offline check" --save "$save4" --check "$other_check" --apply all --wait 2
+log=$work/"2p offline check".log
+expect "$log" "check $other_check: saved offline" "a check of the other player's item, offline"
+# names arrive late: no data package and no location cache when the confirmation comes
+rm -f "$logs2"/datapackage-*.json "$logs2"/locations-*.txt
+start_server 8 "$multidata2"
+run2 "2p late names" --save "$save4" --apply all --wait 8 --until-confirmed --check "$other_check"
+log=$work/"2p late names".log
+expect "$log" "^event: check confirmed $other_check: item [0-9]+ \".+\" for Other \(APQuest\)$" \
+  "its confirmation carries what was there, named, though the names came late"
+if [[ $(grep -c "^event: check confirmed $other_check:" "$log") == 1 ]]; then
+  echo "  ok: raised once"
+else
+  echo "  FAILED: raised once"
+  failures=$((failures + 1))
+fi
+
+run2 "2p again" --save "$save4" --check "$other_check" --apply all --wait 3
+log=$work/"2p again".log
+expect_not "$log" "^event: check confirmed" "not raised again: resent, reconnected, new session"
+
+run2 "2p game gave" --save "$save4" --check "$own_check" --game-gave --apply all --wait 3
+log=$work/"2p game gave".log
+expect "$log" "check $own_check: sending" "an own-world check whose item the game gave"
+expect_not "$log" "apply found" "is not granted by the library"
+expect "$log" "event: pickup confirmed: entry [0-9]+ item [0-9]+ location $own_check" \
+  "the server's entry is applied silently"
+expect "$log" "^pickups: 0$" "and the record is cleared"
 stop_server
 
 if ((failures)); then

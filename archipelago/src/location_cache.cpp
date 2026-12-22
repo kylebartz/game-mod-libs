@@ -106,11 +106,51 @@ void LocationCache::clear() {
 }
 
 bool LocationCache::store(std::vector<LocationContents> entries, std::string& error) {
+  by_location_.clear();
+  return merge(std::move(entries), error);
+}
+
+bool LocationCache::merge(std::vector<LocationContents> entries, std::string& error) {
+  for (auto& e : entries) {
+    auto& slot = by_location_[e.location];
+    if (e.item_name.empty() && slot.item == e.item && slot.game == e.game) {
+      e.item_name = slot.item_name;  // a name learned earlier stays
+    }
+    slot = std::move(e);
+  }
+  return write(error);
+}
+
+size_t LocationCache::fill_names(
+    const std::function<std::optional<std::string>(int64_t item, const std::string& game)>& name) {
+  size_t filled = 0;
+  for (auto& [id, e] : by_location_) {
+    if (!e.item_name.empty()) continue;
+    if (auto n = name(e.item, e.game); n && !n->empty()) {
+      e.item_name = *n;
+      ++filled;
+    }
+  }
+  return filled;
+}
+
+std::vector<std::string> LocationCache::games_without_names() const {
+  std::vector<std::string> out;
+  for (const auto& [id, e] : by_location_) {
+    if (e.item_name.empty() && std::find(out.begin(), out.end(), e.game) == out.end()) {
+      out.push_back(e.game);
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool LocationCache::write(std::string& error) {
+  if (path_.empty()) return true;
+  std::vector<LocationContents> entries;
+  for (const auto& [id, e] : by_location_) entries.push_back(e);
   std::sort(entries.begin(), entries.end(),
             [](const auto& a, const auto& b) { return a.location < b.location; });
-  by_location_.clear();
-  for (const auto& e : entries) by_location_[e.location] = e;
-  if (path_.empty()) return true;
   std::error_code ec;
   if (path_.has_parent_path()) std::filesystem::create_directories(path_.parent_path(), ec);
   return text::replace_file(path_, format(seed_, slot_, entries), error);

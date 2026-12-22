@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,7 +20,7 @@ struct LocationContents {
   int player = 0;          // the slot receiving it
   unsigned flags = 0;      // 1 progression, 2 useful, 4 trap
   bool own_world = false;  // player is this slot
-  std::string item_name;   // from the data package, resolved when scouted ("" if unknown)
+  std::string item_name;   // from the data package ("" until it is known)
   std::string player_name;
   std::string game;  // the receiving player's game
 };
@@ -41,6 +42,15 @@ class LocationCache {
   void clear();
   // Replaces the contents and writes them (temp file + rename). False if writing failed.
   bool store(std::vector<LocationContents> entries, std::string& error);
+  // Adds or replaces these locations' entries, and writes the cache.
+  bool merge(std::vector<LocationContents> entries, std::string& error);
+  // Fills in item names that are still empty, from `name` (nullopt: still unknown). Returns how
+  // many it filled; write() keeps them.
+  size_t fill_names(
+      const std::function<std::optional<std::string>(int64_t item, const std::string& game)>& name);
+  // The receivers' games of entries whose item name is still empty.
+  std::vector<std::string> games_without_names() const;
+  bool write(std::string& error);
 
   std::optional<LocationContents> lookup(int64_t location) const;
   size_t size() const { return by_location_.size(); }

@@ -6,12 +6,16 @@
 //   <file>
 //             [--apply <n>|all] [--hold <n>] [--check <id>[,<id>...]|first-missing]
 //             [--check-interval <ms>] [--goal]
-//             [--bind confirm|decline|auto] [--no-pickup-grants] [--lookup]
-//             [--resync] [--ca-file <pem>|NONE] [--wait <seconds>]
-//             [--until-confirmed|--until-resolved] [--budget <n>]
+//             [--bind confirm|decline|auto] [--game-gave] [--apply-online] [--lookup]
+//             [--hint <id>[,<id>...]|others] [--resync] [--ca-file <pem>|NONE]
+//             [--wait <seconds>] [--until-confirmed|--until-resolved] [--budget <n>]
 //
 // --hold n: the first n new items can't be applied (held, temporary); they come back next
-// session. --lookup: prints what the missing locations hold (works offline from the cache).
+// session. --game-gave: checks say the game already gave the own-world item there.
+// --apply-online: takes no items before the slot is connected. --lookup: prints what the
+// missing locations hold (works offline from the cache). --hint: asks for hints once connected
+// (twice: the second must be left out); "others": the missing locations with another player's
+// item.
 // --resync: on a server rollback, previews a re-sync once the library says it is ready
 // (event::ResyncReady), and does it.
 // Prints one line per event and a summary; the script greps them.
@@ -23,6 +27,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <string>
 #include <thread>
@@ -34,8 +39,9 @@ namespace {
 struct Args {
   std::string ca_file;  // Config::ca_file: "" (the platform's roots), a PEM path, or "NONE"
   std::string server, game, slot, dir, save, apply = "0", check, bind = "confirm";
-  bool goal = false, until_confirmed = false, until_resolved = false, pickup_grants = true,
-       lookup = false, resync = false;
+  std::string hint;
+  bool goal = false, until_confirmed = false, until_resolved = false, game_gave = false,
+       apply_online = false, lookup = false, resync = false;
   double wait = 5;
   size_t budget = 100, hold = 0;
   int check_interval = 0;  // ms between the checks of a --check list
@@ -76,8 +82,12 @@ Args parse(int argc, char** argv) {
       a.goal = true;
     else if (k == "--bind")
       a.bind = value();
-    else if (k == "--no-pickup-grants")
-      a.pickup_grants = false;
+    else if (k == "--game-gave")
+      a.game_gave = true;
+    else if (k == "--apply-online")
+      a.apply_online = true;
+    else if (k == "--hint")
+      a.hint = value();
     else if (k == "--ca-file")
       a.ca_file = value();
     else if (k == "--lookup")
@@ -137,19 +147,16 @@ int main(int argc, char** argv) {
 
   gml::archipelago::Config cfg;
   cfg.game = args.game;
-  cfg.server = args.server;
-  cfg.slot_name = args.slot;
   cfg.mod_version = "smoke-1";
-  cfg.print_others_items = true;
   cfg.check_log_dir = args.dir;
   cfg.ca_file = args.ca_file;
   cfg.confirm_bind = args.bind != "auto";
-  cfg.grant_own_items_at_pickup = args.pickup_grants;
   gml::archipelago::Client client(cfg);
   client.load_save(binding);
+  client.connect(args.server, args.slot);
 
   bool connected = false, checked = false, resolved = false, confirmed_ours = false,
-       resynced = false, resync_ready = false;
+       resynced = false, resync_ready = false, hinted = false;
   int64_t our_check = -1;
   size_t applied = 0, held = 0;
   size_t apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
@@ -182,7 +189,8 @@ int main(int argc, char** argv) {
     next_check_at =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(args.check_interval);
     checked = next_check == check_list.size();
-    auto r = client.check(our_check);
+    auto r = client.check(our_check, args.game_gave ? gml::archipelago::OwnItem::AlreadyGiven
+                                                    : gml::archipelago::OwnItem::Deliver);
     const char* names[] = {"sending", "saved offline, sends on reconnect",
                            "saved unbound, sends once bound", "no save"};
     std::printf("check %lld: %s\n", static_cast<long long>(our_check), names[static_cast<int>(r)]);
@@ -212,10 +220,9 @@ int main(int argc, char** argv) {
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::ServerRollback>) {
               std::printf(
                   "event: server rollback: save %lld items, server %lld, re-sync %s, "
-                  "pending items %zu: %s\n",
+                  "pending items %zu\n",
                   static_cast<long long>(e.save_items), static_cast<long long>(e.server_items),
-                  e.resync_available ? "available" : "unavailable", client.pending_count(),
-                  e.message.c_str());
+                  e.resync_available ? "available" : "unavailable", client.pending_count());
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::ResyncReady>) {
               std::printf("event: resync ready (%s)\n", e.available ? "available" : "unavailable");
               resync_ready = true;
@@ -225,23 +232,38 @@ int main(int argc, char** argv) {
                           e.by_resync ? "re-synced" : "the server matches again");
               resolved = true;
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::BindingProblem>) {
-              std::printf("event: binding problem %d: %s\n", static_cast<int>(e.kind),
-                          e.message.c_str());
-            } else if constexpr (std::is_same_v<T, gml::archipelago::event::ItemsAvailable>) {
-              std::printf("event: items available %zu\n", e.count);
-            } else if constexpr (std::is_same_v<T, gml::archipelago::event::ChecksConfirmed>) {
-              std::printf("event: checks confirmed %s\n", join(e.locations).c_str());
-              for (auto id : e.locations) confirmed_ours = confirmed_ours || id == our_check;
+              std::printf("event: binding problem %d: save %s/%d, server %s/%d\n",
+                          static_cast<int>(e.kind), e.save_seed.c_str(), e.save_slot,
+                          e.server_seed.c_str(), e.server_slot);
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::CheckConfirmed>) {
+              if (e.contents) {
+                std::printf("event: check confirmed %lld: item %lld \"%s\" for %s (%s)\n",
+                            static_cast<long long>(e.location),
+                            static_cast<long long>(e.contents->item), e.contents->item_name.c_str(),
+                            e.contents->player_name.c_str(), e.contents->game.c_str());
+              } else {
+                std::printf("event: check confirmed %lld: contents unknown\n",
+                            static_cast<long long>(e.location));
+              }
+              confirmed_ours = confirmed_ours || e.location == our_check;
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::PickupsConfirmed>) {
               for (const auto& i : e.items) {
                 std::printf("event: pickup confirmed: entry %lld item %lld location %lld\n",
                             static_cast<long long>(i.index), static_cast<long long>(i.item),
                             static_cast<long long>(i.location));
               }
-            } else if constexpr (std::is_same_v<T, gml::archipelago::event::Print>) {
-              std::printf("print [%s]: %s\n", e.type.c_str(), e.text.c_str());
-            } else if constexpr (std::is_same_v<T, gml::archipelago::event::DeathLink>) {
-              std::printf("event: death link from %s\n", e.source.c_str());
+            } else if constexpr (std::is_same_v<T, gml::archipelago::event::PrintJSON>) {
+              std::string text;  // the mod renders it; here: names where the client has them
+              for (const auto& part : e.parts) {
+                std::optional<std::string> name;
+                if (part.type == "item_id") {
+                  name = client.item_name(std::stoll(part.text), client.player_game(part.player));
+                } else if (part.type == "player_id") {
+                  name = client.player_name(std::stoi(part.text));
+                }
+                text += name ? *name : part.text;
+              }
+              std::printf("print [%s]: %s\n", e.type.c_str(), text.c_str());
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::Log>) {
               std::printf("log: %s\n", e.text.c_str());
             }
@@ -276,14 +298,38 @@ int main(int argc, char** argv) {
                                  : late && (!connected || args.bind != "confirm")) {
       do_check();  // bound (once connected, if it will), or offline, or staying unbound
     }
+    if (!args.hint.empty() && connected && !hinted) {
+      std::vector<int64_t> ids;
+      if (args.hint == "others") {
+        for (auto id : client.missing_locations()) {
+          if (auto c = client.lookup(id); c && !c->own_world) ids.push_back(id);
+        }
+      } else {
+        for (size_t at = 0; at <= args.hint.size();) {
+          auto comma = args.hint.find(',', at);
+          if (comma == std::string::npos) comma = args.hint.size();
+          ids.push_back(std::stoll(args.hint.substr(at, comma - at)));
+          at = comma + 1;
+        }
+      }
+      if (!ids.empty()) {
+        hinted = true;
+        std::printf("hint: %s\n", join(ids).c_str());
+        client.hint_locations(ids);
+        client.hint_locations(ids);  // again at once: batched into one request
+      }
+    }
     // one budgeted batch per "tick"
-    if (applied < apply_limit) {
+    bool may_apply = !args.apply_online || connected;
+    if (applied < apply_limit && may_apply) {
       auto batch = client.pending_items(std::min(args.budget, apply_limit - applied));
       if (!batch.items.empty()) {
         std::printf("apply %s: %zu items from entry %lld:", mode_name(batch.mode),
                     batch.items.size(), static_cast<long long>(batch.items.front().index));
-        for (auto [id, n] : gml::archipelago::count_by_item(batch.items)) {
-          std::printf(" %lldx%lld", static_cast<long long>(n), static_cast<long long>(id));
+        std::map<int64_t, int> counts;
+        for (const auto& item : batch.items) ++counts[item.item];
+        for (auto [id, n] : counts) {
+          std::printf(" %dx%lld", n, static_cast<long long>(id));
         }
         std::printf("\n");
         for (const auto& item : batch.items) {
@@ -330,8 +376,8 @@ int main(int argc, char** argv) {
   if (args.lookup) {
     for (auto id : missing) {
       if (auto c = client.lookup(id)) {
-        std::printf("lookup %lld: %s for %s (%s), flags %u\n", static_cast<long long>(id),
-                    c->item_name.c_str(), c->player_name.c_str(),
+        std::printf("lookup %lld: %s for %s (%s, %s), flags %u\n", static_cast<long long>(id),
+                    c->item_name.c_str(), c->player_name.c_str(), c->game.c_str(),
                     c->own_world ? "own world" : "another world", c->flags);
       } else {
         std::printf("lookup %lld: unknown\n", static_cast<long long>(id));

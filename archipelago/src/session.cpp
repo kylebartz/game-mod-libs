@@ -1,0 +1,598 @@
+// The session: apclientpp (over IXWebSocket, see wswrap/wswrap.hpp) driven from our own I/O
+// thread. Packets become events; sends are queued for the I/O thread. See SPEC.md.
+//
+// Locking: `m` guards what the game thread can see (the event queue, commands, state, names).
+// Only the I/O thread touches `ap`. Hooks and handlers run on the I/O thread without `m`.
+#include "gml/archipelago/session.hpp"
+
+// Everything apclientpp includes, first, so the printf redirect below only reaches its code.
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cinttypes>
+#include <climits>  // apclientpp 0.6.6 uses INT_MIN without including it
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <list>
+#include <map>
+#include <memory>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+#define WSWRAP_SEND_EXCEPTIONS  // as apclient.hpp would, had it included wswrap first
+#include <wswrap.hpp>           // before shlobj.h: winsock2.h must come before windows.h
+#ifdef _WIN32
+#include <shlobj.h>
+#include <sys/utime.h>
+#else
+#include <time.h>
+#include <utime.h>
+#endif
+
+// apclientpp prints its notes to stdout/stderr; send them to our log instead.
+namespace gml::archipelago::detail {
+inline std::function<void(std::string)>& ap_log_sink() {
+  thread_local std::function<void(std::string)> sink;
+  return sink;
+}
+inline int ap_vlog(const char* format, va_list args) {
+  char buf[1024];
+  std::vsnprintf(buf, sizeof buf, format, args);
+  std::string text = buf;
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+  if (text.rfind("APClient: ", 0) == 0) text.erase(0, 10);
+  if (ap_log_sink()) ap_log_sink()(std::move(text));
+  return 0;
+}
+inline int ap_printf(const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  ap_vlog(format, args);
+  va_end(args);
+  return 0;
+}
+inline int ap_fprintf(std::FILE*, const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  ap_vlog(format, args);
+  va_end(args);
+  return 0;
+}
+}  // namespace gml::archipelago::detail
+
+#define AP_NO_SCHEMA
+#define AP_NO_DEFAULT_DATA_PACKAGE_STORE  // ours writes to SessionConfig::data_package_dir
+#define printf ::gml::archipelago::detail::ap_printf
+#define fprintf ::gml::archipelago::detail::ap_fprintf
+#include <apclient.hpp>
+#undef printf
+#undef fprintf
+
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <random>
+#include <thread>
+#include <unordered_map>
+
+#include "text.hpp"
+
+namespace gml::archipelago {
+namespace {
+
+using json = nlohmann::json;
+using Level = event::Log::Level;
+
+std::string default_ca_file() {
+#ifdef _WIN32
+  return "SYSTEM";  // the Windows root store
+#else
+  for (const char* env : {"SSL_CERT_FILE", "NIX_SSL_CERT_FILE"}) {
+    if (const char* v = std::getenv(env); v && *v) return v;
+  }
+  for (const char* path : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                           "/etc/ssl/cert.pem"}) {
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) return path;
+  }
+  return "SYSTEM";  // fails with a clear error from IXWebSocket
+#endif
+}
+
+std::string random_hex(int n) {
+  std::random_device rd;
+  std::string out;
+  for (int i = 0; i < n; ++i) out += "0123456789abcdef"[rd() % 16];
+  return out;
+}
+
+template <typename T>
+std::list<T> to_list(const std::vector<T>& v) {
+  return {v.begin(), v.end()};
+}
+
+json parse_or(const std::string& text, json fallback) {
+  auto j = json::parse(text, nullptr, false);
+  return j.is_discarded() ? fallback : j;
+}
+
+}  // namespace
+
+struct Session::Impl {
+  Impl(SessionConfig c, Hooks h) : cfg(std::move(c)), hooks(std::move(h)), store(this) {
+    if (cfg.uuid.empty()) cfg.uuid = random_hex(32);
+    if (cfg.ca_file.empty()) cfg.ca_file = default_ca_file();
+    preload_own_package();
+    io = std::thread([this] { run(); });
+  }
+
+  ~Impl() {
+    {
+      std::lock_guard lock(m);
+      stopping = true;
+    }
+    cv.notify_all();
+    io.join();
+  }
+
+  // --- shared with the game thread (under m) ---
+  SessionConfig cfg;
+  Hooks hooks;
+  mutable std::mutex m;
+  std::condition_variable cv;
+  bool stopping = false;
+  bool woken = false;
+  std::deque<std::function<void()>> commands;
+  std::vector<SessionEvent> queue;
+  ConnectionState state = ConnectionState::Disconnected;
+  struct Names {
+    std::unordered_map<int64_t, std::string> items, locations;
+  };
+  std::map<std::string, Names> names;                          // by game
+  std::map<int, std::pair<std::string, std::string>> players;  // slot -> alias, game
+  std::vector<std::string> tags;
+
+  // --- I/O thread only ---
+  std::thread io;
+  std::unique_ptr<APClient> ap;
+  std::string server, slot_name, password;
+  bool want_connection = false;
+  bool slot_connected = false;
+  std::vector<SessionEvent> frame;         // events of the packets being handled
+  std::vector<std::string> package_games;  // packages loaded or fetched while handling them
+
+  // Data packages on disk: datapackage-<game>.json, the server's JSON for that game.
+  struct Store final : APDataPackageStore {
+    explicit Store(Impl* i) : impl(i) {}
+    Impl* impl;
+    bool load(const std::string& game, const std::string& checksum, json& data) override {
+      auto j = impl->read_package(game);
+      bool ok = j && (checksum.empty() || j->value("checksum", std::string()) == checksum);
+      if (!ok) {
+        impl->forget_names(game);  // a stale package's names would be wrong
+        return false;
+      }
+      data = std::move(*j);
+      impl->learn_names(game, data);
+      return true;
+    }
+    bool save(const std::string& game, const json& data) override {
+      impl->learn_names(game, data);
+      if (impl->cfg.data_package_dir.empty()) return true;
+      std::error_code ec;
+      std::filesystem::create_directories(impl->cfg.data_package_dir, ec);
+      std::string error;
+      if (!text::replace_file(impl->package_path(game), data.dump(), error)) {
+        impl->log(Level::Warning, error);
+        return false;
+      }
+      return true;
+    }
+  } store;
+
+  std::filesystem::path package_path(const std::string& game) const {
+    return cfg.data_package_dir / ("datapackage-" + text::file_safe(game) + ".json");
+  }
+  std::optional<json> read_package(const std::string& game) const {
+    if (cfg.data_package_dir.empty()) return std::nullopt;
+    auto content = text::read_file(package_path(game));
+    if (!content) return std::nullopt;
+    auto j = json::parse(*content, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return std::nullopt;
+    return j;
+  }
+  void learn_names(const std::string& game, const json& data) {
+    Names n;
+    for (const char* key : {"item_name_to_id", "location_name_to_id"}) {
+      auto it = data.find(key);
+      if (it == data.end() || !it->is_object()) continue;
+      auto& to = key[0] == 'i' ? n.items : n.locations;
+      for (const auto& [name, id] : it->items()) {
+        if (id.is_number_integer()) to[id.get<int64_t>()] = name;
+      }
+    }
+    {
+      std::lock_guard lock(m);
+      names[game] = std::move(n);
+    }
+    package_games.push_back(game);
+  }
+  void forget_names(const std::string& game) {
+    std::lock_guard lock(m);
+    names.erase(game);
+  }
+  // Offline, the own game's names come from the last package on disk (checked against the
+  // room's checksum once connected).
+  void preload_own_package() {
+    if (auto j = read_package(cfg.game)) {
+      learn_names(cfg.game, *j);
+      package_games.clear();
+    }
+  }
+
+  void log(Level level, std::string text) { frame.push_back(event::Log{level, std::move(text)}); }
+
+  void post(std::function<void()> f) {
+    {
+      std::lock_guard lock(m);
+      commands.push_back(std::move(f));
+    }
+    cv.notify_all();
+  }
+
+  // Hands the frame's events to the hook, and queues what it keeps.
+  void flush() {
+    if (!package_games.empty()) {
+      frame.push_back(event::DataPackage{std::exchange(package_games, {})});
+    }
+    auto events = std::exchange(frame, {});
+    std::vector<SessionEvent> keep;
+    for (auto& e : events) {
+      if (!hooks.event || hooks.event(e)) keep.push_back(std::move(e));
+    }
+    if (keep.empty()) return;
+    std::lock_guard lock(m);
+    for (auto& e : keep) queue.push_back(std::move(e));
+  }
+
+  // ---------------------------------------------------------------- I/O thread
+
+  void run() {
+    wswrap::wakeup_hook() = [this] {
+      {
+        std::lock_guard lock(m);
+        woken = true;
+      }
+      cv.notify_all();
+    };
+    wswrap::open_info_hook() = [this](const std::string& extensions) {
+      log(Level::Info, "socket open to " + server +
+                           (extensions.empty() ? ", uncompressed (no permessage-deflate)"
+                                               : ", extensions: " + extensions));
+    };
+    detail::ap_log_sink() = [this](std::string text) { log(Level::Info, "apclientpp: " + text); };
+    flush();
+    for (;;) {
+      std::deque<std::function<void()>> todo;
+      {
+        std::unique_lock lock(m);
+        cv.wait_for(lock, std::chrono::milliseconds(20),
+                    [this] { return stopping || woken || !commands.empty(); });
+        if (stopping) break;
+        woken = false;
+        todo.swap(commands);
+      }
+      for (auto& f : todo) f();
+      if (ap) ap->poll();
+      flush();
+      if (hooks.tick) hooks.tick();
+      flush();
+    }
+    ap.reset();
+  }
+
+  void set_state(ConnectionState s) {
+    std::lock_guard lock(m);
+    state = s;
+  }
+
+  void make_connection() {
+    ap.reset();
+    if (slot_connected) frame.push_back(event::Disconnected{});
+    slot_connected = false;
+    set_state(ConnectionState::Disconnected);
+    if (!want_connection || server.empty()) return;
+    try {
+      ap = std::make_unique<APClient>(cfg.uuid, cfg.game, server, cfg.ca_file, &store,
+                                      false);  // data packages only when asked for
+    } catch (const std::exception& e) {
+      log(Level::Error, std::string("can't connect: ") + e.what());
+      return;
+    }
+    ap->set_receive_own_locations(true);  // "checked" means the server has it
+    ap->set_socket_connected_handler([this] { set_state(ConnectionState::Connecting); });
+    ap->set_socket_error_handler([this](const std::string& error) {
+      if (!error.empty()) log(Level::Info, "connection: " + error);
+    });
+    ap->set_socket_disconnected_handler([this] {
+      bool was = std::exchange(slot_connected, false);
+      {
+        std::lock_guard lock(m);
+        if (state != ConnectionState::Refused) state = ConnectionState::Disconnected;
+      }
+      if (was) frame.push_back(event::Disconnected{});
+    });
+    ap->set_room_info_handler([this] {
+      frame.push_back(event::RoomInfo{ap->get_seed(), {}, ap->has_password()});
+      send_connect();
+    });
+    ap->set_slot_refused_handler([this](const std::list<std::string>& errors) {
+      set_state(ConnectionState::Refused);
+      frame.push_back(event::Refused{{errors.begin(), errors.end()}});
+    });
+    ap->set_slot_connected_handler([this](const json& slot_data) { on_slot_connected(slot_data); });
+    ap->set_items_received_handler([this](const std::list<APClient::NetworkItem>& received) {
+      if (received.empty()) return;
+      event::ItemsReceived e;
+      e.index = received.front().index;
+      for (const auto& i : received)
+        e.items.push_back({i.index, i.item, i.location, i.player, i.flags});
+      frame.push_back(std::move(e));
+    });
+    ap->set_location_info_handler([this](const std::list<APClient::NetworkItem>& items) {
+      event::LocationInfo e;
+      for (const auto& i : items) e.items.push_back({i.location, i.item, i.player, i.flags});
+      frame.push_back(std::move(e));
+    });
+    ap->set_location_checked_handler([this](const std::list<int64_t>& locations) {
+      frame.push_back(event::LocationsChecked{{locations.begin(), locations.end()}});
+    });
+    ap->set_print_json_handler([this](const APClient::PrintJSONArgs& args) { on_print(args); });
+    ap->set_bounced_handler([this](const json& packet) {
+      event::Bounced e;
+      e.games = packet.value("games", std::vector<std::string>{});
+      e.slots = packet.value("slots", std::vector<int>{});
+      e.tags = packet.value("tags", std::vector<std::string>{});
+      e.data = packet.value("data", json::object()).dump();
+      frame.push_back(std::move(e));
+    });
+    ap->set_retrieved_handler([this](const std::map<std::string, json>& keys, const json& message) {
+      event::Retrieved e;
+      for (const auto& [k, v] : keys) e.keys[k] = v.dump();
+      e.packet = message.dump();
+      frame.push_back(std::move(e));
+    });
+    ap->set_set_reply_handler([this](const json& command) {
+      frame.push_back(event::SetReply{command.value("key", std::string()),
+                                      command.value("value", json()).dump(),
+                                      command.value("original_value", json()).dump()});
+    });
+  }
+
+  void send_connect() {
+    if (!ap || ap->get_state() < APClient::State::ROOM_INFO) return;
+    std::optional<std::string> name = slot_name;
+    if (hooks.slot) name = hooks.slot(ap->get_seed());
+    if (!name) return;
+    std::list<std::string> t;
+    {
+      std::lock_guard lock(m);
+      t = to_list(tags);
+    }
+    APClient::Version version{cfg.client_version[0], cfg.client_version[1], cfg.client_version[2]};
+    ap->ConnectSlot(*name, password, cfg.items_handling, t, version);
+  }
+
+  void on_slot_connected(const json& slot_data) {
+    slot_connected = true;
+    {
+      std::lock_guard lock(m);
+      state = ConnectionState::Connected;
+      players.clear();
+      int last = 0;
+      for (const auto& p : ap->get_players()) {
+        if (p.team != ap->get_team_number()) continue;
+        players[p.slot] = {p.alias, ap->get_player_game(p.slot)};
+        last = std::max(last, p.slot);
+      }
+      // Item-link groups come after the players; apclientpp only tells their games.
+      for (int s = last + 1, misses = 0; misses < 64; ++s) {
+        const auto& game = ap->get_player_game(s);
+        if (game.empty()) {
+          ++misses;
+          continue;
+        }
+        misses = 0;
+        players[s] = {std::string(), game};
+      }
+    }
+    auto checked = ap->get_checked_locations();
+    auto missing = ap->get_missing_locations();
+    frame.push_back(event::Connected{ap->get_team_number(),
+                                     ap->get_player_number(),
+                                     ap->get_seed(),
+                                     ap->get_slot(),
+                                     slot_data.dump(),
+                                     {checked.begin(), checked.end()},
+                                     {missing.begin(), missing.end()}});
+  }
+
+  void on_print(const APClient::PrintJSONArgs& args) {
+    event::PrintJSON e;
+    e.type = args.type;
+    for (const auto& n : args.data) {
+      e.parts.push_back({n.type, n.text, n.color, n.player, n.flags, n.hintStatus});
+    }
+    if (args.receiving) e.receiving = *args.receiving;
+    if (args.item) {
+      e.item = Item{-1, args.item->item, args.item->location, args.item->player, args.item->flags};
+    }
+    if (args.found) e.found = *args.found;
+    if (args.team) e.team = *args.team;
+    if (args.slot) e.slot = *args.slot;
+    if (args.countdown) e.countdown = *args.countdown;
+    if (args.message) e.message = *args.message;
+    if (args.tags) e.tags = {args.tags->begin(), args.tags->end()};
+    frame.push_back(std::move(e));
+  }
+
+  // Runs `f` with the connection if the slot is connected.
+  void when_connected(std::function<void(APClient&)> f) {
+    post([this, f = std::move(f)] {
+      if (ap && ap->get_state() == APClient::State::SLOT_CONNECTED) f(*ap);
+    });
+  }
+};
+
+Session::Session(SessionConfig config) : Session(std::move(config), Hooks{}) {}
+Session::Session(SessionConfig config, Hooks hooks)
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(hooks))) {}
+Session::~Session() = default;
+
+void Session::connect(std::string server, std::string slot_name, std::string password) {
+  impl_->post([impl = impl_.get(), server = std::move(server), slot_name = std::move(slot_name),
+               password = std::move(password)] {
+    impl->server = server;
+    impl->slot_name = slot_name;
+    impl->password = password;
+    impl->want_connection = true;
+    impl->make_connection();
+  });
+}
+
+void Session::disconnect() {
+  impl_->post([impl = impl_.get()] {
+    impl->want_connection = false;
+    impl->make_connection();
+  });
+}
+
+void Session::connect_slot() {
+  impl_->post([impl = impl_.get()] { impl->send_connect(); });
+}
+
+ConnectionState Session::state() const {
+  std::lock_guard lock(impl_->m);
+  return impl_->state;
+}
+
+std::vector<SessionEvent> Session::poll() {
+  std::lock_guard lock(impl_->m);
+  return std::exchange(impl_->queue, {});
+}
+
+void Session::location_checks(std::vector<int64_t> locations) {
+  if (locations.empty()) return;
+  impl_->when_connected([l = to_list(locations)](APClient& ap) { ap.LocationChecks(l); });
+}
+
+void Session::location_scouts(std::vector<int64_t> locations, int create_as_hint) {
+  if (locations.empty()) return;
+  impl_->when_connected([l = to_list(locations), create_as_hint](APClient& ap) {
+    ap.LocationScouts(l, create_as_hint);
+  });
+}
+
+void Session::status_update(int status) {
+  impl_->when_connected(
+      [status](APClient& ap) { ap.StatusUpdate(static_cast<APClient::ClientStatus>(status)); });
+}
+
+void Session::say(std::string text) {
+  impl_->when_connected([text = std::move(text)](APClient& ap) { ap.Say(text); });
+}
+
+void Session::set_tags(std::vector<std::string> tags) {
+  {
+    std::lock_guard lock(impl_->m);
+    impl_->tags = tags;
+  }
+  impl_->when_connected([t = to_list(tags)](APClient& ap) { ap.ConnectUpdate(false, 0, true, t); });
+}
+
+void Session::bounce(std::string data_json, std::vector<std::string> games, std::vector<int> slots,
+                     std::vector<std::string> tags) {
+  impl_->when_connected([data = parse_or(data_json, json::object()), g = to_list(games),
+                         s = to_list(slots),
+                         t = to_list(tags)](APClient& ap) { ap.Bounce(data, g, s, t); });
+}
+
+void Session::get(std::vector<std::string> keys, std::string extras_json) {
+  impl_->when_connected([k = to_list(keys), extras = parse_or(extras_json, json::object())](
+                            APClient& ap) { ap.Get(k, extras); });
+}
+
+void Session::set(std::string key, std::string default_json, bool want_reply,
+                  std::string operations_json) {
+  impl_->when_connected([key = std::move(key), dflt = parse_or(default_json, json()), want_reply,
+                         ops = parse_or(operations_json, json::array())](APClient& ap) {
+    std::list<APClient::DataStorageOperation> list;
+    for (const auto& op : ops) {
+      list.push_back({op.value("operation", std::string("replace")), op.value("value", json())});
+    }
+    ap.Set(key, dflt, want_reply, list);
+  });
+}
+
+void Session::set_notify(std::vector<std::string> keys) {
+  impl_->when_connected([k = to_list(keys)](APClient& ap) { ap.SetNotify(k); });
+}
+
+void Session::sync() {
+  impl_->when_connected([](APClient& ap) { ap.Sync(); });
+}
+
+void Session::request_data_package(std::vector<std::string> games) {
+  if (games.empty()) return;
+  impl_->post([impl = impl_.get(), g = to_list(games)] {
+    if (impl->ap && impl->ap->get_state() >= APClient::State::ROOM_INFO)
+      impl->ap->GetDataPackage(g);
+  });
+}
+
+std::optional<std::string> Session::item_name(int64_t item, const std::string& game) const {
+  std::lock_guard lock(impl_->m);
+  auto g = impl_->names.find(game);
+  if (g == impl_->names.end()) return std::nullopt;
+  auto it = g->second.items.find(item);
+  if (it == g->second.items.end()) return std::nullopt;
+  return it->second;
+}
+
+std::optional<std::string> Session::location_name(int64_t location, const std::string& game) const {
+  std::lock_guard lock(impl_->m);
+  auto g = impl_->names.find(game);
+  if (g == impl_->names.end()) return std::nullopt;
+  auto it = g->second.locations.find(location);
+  if (it == g->second.locations.end()) return std::nullopt;
+  return it->second;
+}
+
+bool Session::has_data_package(const std::string& game) const {
+  std::lock_guard lock(impl_->m);
+  return impl_->names.count(game) != 0;
+}
+
+std::string Session::player_name(int slot) const {
+  std::lock_guard lock(impl_->m);
+  auto it = impl_->players.find(slot);
+  return it == impl_->players.end() ? std::string() : it->second.first;
+}
+
+std::string Session::player_game(int slot) const {
+  std::lock_guard lock(impl_->m);
+  auto it = impl_->players.find(slot);
+  return it == impl_->players.end() ? std::string() : it->second.second;
+}
+
+}  // namespace gml::archipelago

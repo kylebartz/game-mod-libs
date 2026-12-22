@@ -4,8 +4,11 @@ The client core of an [Archipelago](https://archipelago.gg) multiworld mod: conn
 Archipelago server, and keeps track of the items the game has to apply and the checks it has
 made, so that reloading saves, playing offline and reconnecting all do the right thing.
 
-It knows nothing about any specific game. A game integration tells it which save is loaded and
-which checks the player made, and applies the items it hands out. [SPEC.md](SPEC.md) is the
+It knows nothing about any specific game, and does two things only: it enforces Archipelago's
+correctness rules (checks are never lost, a save belongs to one slot, every item is given exactly
+once per save, a server that lost progress is detected), and it gives access to the protocol.
+Everything players see (text, prompts, which server messages to show, DeathLink) is the mod's.
+Options are kept to the minimum, so mods built on it behave alike. [SPEC.md](SPEC.md) is the
 specification: what the library does with items, checks and saves, and what an integration must
 do in return. Read it before integrating a game.
 
@@ -19,10 +22,11 @@ target_link_libraries(my-mod PRIVATE gml::archipelago)
 
 | Target | What |
 |---|---|
-| `gml::archipelago` | the client (`gml/archipelago/client.hpp`), with its network on its own thread |
-| `gml::archipelago-core` | just the check log, item and cache logic (`gml/archipelago/check_log.hpp`, `items.hpp`, `item_list_cache.hpp`, `location_cache.hpp`), no dependencies |
+| `gml::archipelago` | the client (`gml/archipelago/client.hpp`): the session and the core, with the correctness rules enforced. What a mod normally uses |
+| `gml::archipelago-session` | just the protocol (`gml/archipelago/session.hpp`): one connection on its own thread, server packets as events to pull, plain send calls |
+| `gml::archipelago-core` | just the check log, item and cache logic (`check_log.hpp`, `items.hpp`, `item_list_cache.hpp`, `location_cache.hpp`), no network, no threads, no dependencies |
 
-Both are static libraries; the client's dependencies are built into it. They use the including
+All are static libraries; the session's dependencies are built into it. They use the including
 project's `CMAKE_MSVC_RUNTIME_LIBRARY`.
 
 ```cpp
@@ -32,18 +36,19 @@ namespace ap = gml::archipelago;
 
 ap::Config config;
 config.game = "My Game";                   // the apworld's game name
-config.server = "archipelago.gg:38281";    // tries wss://, then ws://
-config.slot_name = "Player";
 config.mod_version = "0.3.0";
 config.check_log_dir = save_dir / "archipelago";
 ap::Client client(config);
 
 // a new game: ap::SaveBinding::create(), stored in the save from the start
 client.load_save(binding_from_save);
+// when the game is ready to connect (before or after loading a save); reconnects by itself
+client.connect("archipelago.gg:38281", "Player");
 
 // every frame, on the game thread:
 for (auto& event : client.poll()) {
-  // show it; answer event::BindProposed with client.confirm_bind() or client.decline_bind()
+  // show it in the game's own words; answer event::BindProposed with client.confirm_bind() or
+  // client.decline_bind(); render event::PrintJSON parts as the game likes
 }
 if (game_can_take_items) {
   auto batch = client.pending_items(64);   // a budget per frame
@@ -60,10 +65,14 @@ if (game_can_take_items) {
 }
 // when the player opens a chest:
 client.check(location_id);                 // saved to the check log, then sent
+// ... or, if the game's own pickup gave the player the own-world item already:
+client.check(location_id, ap::OwnItem::AlreadyGiven);
 auto contents = client.lookup(location_id);  // what is there, offline too once connected
+// when a shop opens: let the receivers know where their items are
+client.hint_locations(shop_location_ids);
 // at a safe point, e.g. after the player frees space:
 client.retry_held();
-// on event::ServerRollback: show its message; optionally offer client.preview_resync(), then
+// on event::ServerRollback: tell the player; optionally offer client.preview_resync(), then
 // client.resync()
 // when the game saves, in the same write as the items' effects:
 save.archipelago = client.binding().encode();
@@ -79,13 +88,16 @@ dev shell) builds everything natively and runs the unit tests.
 (connected first, or played offline first; confirmed and declined), held items, own-world grants
 at pickup online and offline, offline lookups, a server restart, an older save, a save from
 another seed, and a server restored from an older backup (detected, cleared by restoring the
-newer backup, and re-synced). It needs Archipelago's generator and server on PATH; the Nix dev
-shell provides them on x86_64 Linux.
+newer backup, and re-synced). A second, two-player seed covers hints for the other player's items
+at our locations, names that arrive after the confirmation they belong to, a confirmation raised
+once across sessions, and an own-world item the game gave itself. It needs Archipelago's
+generator and server on PATH; the Nix dev shell provides them on x86_64 Linux. `SMOKE_RUNNER`
+runs the client elsewhere (another machine); see the script.
 
 ## Third-party code
 
 Fetched by CMake at pinned versions (archive hashes in [CMakeLists.txt](CMakeLists.txt)) and
-built into `gml::archipelago`. A mod that ships it must ship these licenses too.
+built into `gml::archipelago-session`. A mod that ships it must ship these licenses too.
 
 | Project | Version | License | Used for |
 |---|---|---|---|
