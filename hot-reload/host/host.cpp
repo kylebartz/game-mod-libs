@@ -32,16 +32,35 @@
 
 namespace fs = std::filesystem;
 
-namespace {
-
-HMODULE self;
-fs::path self_dir;
+// The host's types are in a named namespace, so the host is the same in any build folder (see
+// the top-level CMakeLists.txt). clang-cl names a type in an anonymous namespace after the source
+// file's path as CMake passes it, which is absolute; that name goes into the PDB, from which
+// lld-link derives the DLL's PDB GUID and timestamp, and into RTTI. Lambdas inside functions of
+// the anonymous namespace are such types too. Variables and plain functions are fine there; add
+// new types here.
+namespace gml::host {
 
 struct Config {
   fs::path mod;
   int port = 0;  // off unless the ini turns it on
   bool watch = true;
-} config;
+};
+
+struct Block {
+  void* data;
+  size_t size;
+};
+
+}  // namespace gml::host
+
+namespace {
+
+using gml::host::Block;
+using gml::host::Config;
+
+HMODULE self;
+fs::path self_dir;
+Config config;
 
 // --- log: a file next to the host, and the recent lines for the `log` command ---
 
@@ -104,10 +123,6 @@ std::string narrow(const fs::path& path) {
 // --- what the host gives the mod ---
 
 std::mutex state_mutex;
-struct Block {
-  void* data;
-  size_t size;
-};
 std::map<std::string, Block> blocks;
 
 std::mutex hook_mutex;
