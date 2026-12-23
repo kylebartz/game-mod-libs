@@ -12,6 +12,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -48,6 +49,7 @@ class CodePage {
                   VirtualAlloc(nullptr, kSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)),
               kSize) {
     std::memset(page_.data(), 0xCC, page_.size());
+    page_[kFlagAt] = 0;
     // UNWIND_INFO version 1, no prologue, no codes: a leaf function
     constexpr std::array<uint8_t, 4> kLeaf{0x01, 0x00, 0x00, 0x00};
     std::memcpy(page_.subspan(kUnwindAt).data(), kLeaf.data(), kLeaf.size());
@@ -82,6 +84,9 @@ class CodePage {
     return at;
   }
 
+  // A byte, zero until the test sets it, for code to read; apart from Data's.
+  uint8_t* Flag() { return page_.subspan(kFlagAt).data(); }
+
   // After the last add: the unwind table is sorted by address, as the functions were added.
   void Publish() {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- the table's address type
@@ -94,6 +99,7 @@ class CodePage {
   static constexpr size_t kSize = 4096;
   static constexpr size_t kUnwindAt = 4096 - 16;
   static constexpr size_t kDataAt = 4096 - 32;
+  static constexpr size_t kFlagAt = 4096 - 24;
   std::span<uint8_t> page_;
   size_t next_ = 0;
   std::array<RUNTIME_FUNCTION, 16> functions_{};
@@ -170,6 +176,25 @@ int RunCases() {
   // mov eax, ecx ; add eax, 1 ; ret
   constexpr std::array<uint8_t, 6> kBusy{0x89, 0xC8, 0x83, 0xC0, 0x01, 0xC3};
   uint8_t* busy = page.Add(kBusy);
+  uint8_t* interrupted = page.Add(kBusy);
+
+  // sub rsp, 0x28 ; mov ecx, 1 ; spin: cmp byte [rip + flag], 0 ; je spin ; call interrupted ;
+  // add rsp, 0x28 ; ret -- the test stops a thread in the spin and moves it into `interrupted`
+  constexpr std::array<uint8_t, 28> kCaller{
+      0x48, 0x83, 0xEC, 0x28, 0xB9, 0x01, 0x00, 0x00, 0x00, 0x80, 0x3D, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x74, 0xF7, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+  constexpr size_t kSpinAt = 9;  // the cmp, 7 bytes, and the je, 2
+  constexpr size_t kSpinSize = 9;
+  constexpr size_t kCallAt = 18;
+  uint8_t* calls_interrupted = page.Add(kCaller);
+  const std::span<uint8_t> caller_code(calls_interrupted, kCaller.size());
+  {  // the cmp's rel32 (bytes 2 to 5) is from the end of its 7 bytes
+    const std::span<uint8_t> cmp = caller_code.subspan(kSpinAt, 7);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- a rel32 is a distance
+    const auto rel = static_cast<int32_t>(page.Flag() - std::to_address(cmp.end()));
+    std::memcpy(cmp.subspan(2).data(), &rel, sizeof rel);
+  }
+  PutRel32(caller_code.subspan(kCallAt).data(), 5, interrupted);
   uint8_t* slow = page.Add(kBusy);
   uint8_t* kept = page.Add(kBusy);
   uint8_t* reloaded = page.Add(kReturn42);
@@ -180,30 +205,30 @@ int RunCases() {
   auto* detour = reinterpret_cast<void*>(&DetourSeven);
 
   {  // a jmp stub: the trampoline's jmp still reaches the function
-    auto hook = gml::host::CreateHook(stub, detour);
+    auto hook = gml::host::Hook::Create(stub, detour);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(stub)(0) == 7);
-      EXPECT(hook->original<Fn>()(0) == 42);
+      EXPECT(hook->Original<Fn>()(0) == 42);
     }
   }
   EXPECT(AsFn(stub)(0) == 42);
 
   {  // a rip-relative load: the trampoline still reads the same value
-    auto hook = gml::host::CreateHook(rip_load, detour);
+    auto hook = gml::host::Hook::Create(rip_load, detour);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(rip_load)(0) == 7);
-      EXPECT(hook->original<Fn>()(0) == 1234);
+      EXPECT(hook->Original<Fn>()(0) == 1234);
     }
   }
 
   {  // a short jcc in the patched bytes: both branches still go where they did
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- hooks take code as void*
-    auto hook = gml::host::CreateHook(jcc, reinterpret_cast<void*>(&DetourJcc));
+    auto hook = gml::host::Hook::Create(jcc, reinterpret_cast<void*>(&DetourJcc));
     EXPECT(hook.has_value());
     if (hook) {
-      original_of_jcc = hook->original<Fn>();
+      original_of_jcc = hook->Original<Fn>();
       EXPECT(AsFn(jcc)(0) == 100);
       EXPECT(AsFn(jcc)(5) == 101);
     }
@@ -211,16 +236,16 @@ int RunCases() {
   EXPECT(AsFn(jcc)(0) == 0 && AsFn(jcc)(5) == 1);
 
   {  // a VEX instruction first
-    auto hook = gml::host::CreateHook(vex, detour);
+    auto hook = gml::host::Hook::Create(vex, detour);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(vex)(0) == 7);
-      EXPECT(hook->original<Fn>()(0) == 5);
+      EXPECT(hook->Original<Fn>()(0) == 5);
     }
   }
 
   {  // shorter than the jump, with a function right after: refused, and nothing written
-    auto hook = gml::host::CreateHook(crowded, detour);
+    auto hook = gml::host::Hook::Create(crowded, detour);
     EXPECT(!hook.has_value());
     EXPECT(std::memcmp(crowded, kPlusOne.data(), kPlusOne.size()) == 0);
     const bool intact = std::memcmp(neighbour, kPlusTwo.data(), kPlusTwo.size()) == 0;
@@ -229,11 +254,11 @@ int RunCases() {
   }
 
   {  // shorter than the jump, with padding after it: allowed
-    auto hook = gml::host::CreateHook(padded, detour);
+    auto hook = gml::host::Hook::Create(padded, detour);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(padded)(1) == 7);
-      EXPECT(hook->original<Fn>()(1) == 2);
+      EXPECT(hook->Original<Fn>()(1) == 2);
     }
   }
   EXPECT(AsFn(padded)(1) == 2);
@@ -323,6 +348,57 @@ int RunCases() {
       caller.join();
       EXPECT(result == 102);
       EXPECT(AsFn(slow)(1) == 2);
+    }
+  }
+
+  {  // a thread that stopped between two of the instructions the jump overwrites (preempted there,
+     // so it fetches nothing while the hook is written) runs the rest of the original code when it
+     // goes on, and the call returns what the function computes: 1 + 1
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- the bytes are a function
+    auto* const procedure = reinterpret_cast<int (*)()>(calls_interrupted);
+    int result = 0;
+    std::thread thread([&] { result = procedure(); });
+    auto* const handle = static_cast<HANDLE>(thread.native_handle());
+    const auto* const spin = caller_code.subspan(kSpinAt, kSpinSize).data();
+    alignas(16) CONTEXT context{};
+    bool stopped = false;
+    for (const ULONGLONG give_up = GetTickCount64() + 10000; GetTickCount64() < give_up;) {
+      if (SuspendThread(handle) == static_cast<DWORD>(-1)) break;
+      context.ContextFlags = CONTEXT_FULL;
+      if (GetThreadContext(handle, &context) == FALSE) break;
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- Rip is an address
+      const auto rip = reinterpret_cast<uintptr_t>(spin);
+      stopped = context.Rip >= rip && context.Rip < rip + kSpinSize;
+      if (stopped) break;
+      ResumeThread(handle);
+      SwitchToThread();
+    }
+    EXPECT(stopped);
+    if (stopped) {
+      // As if it had made the call and run `mov eax, ecx`: the return address pushed, eax = 1,
+      // and the next instruction `add eax, 1`, 2 bytes in.
+      const uint8_t* back = caller_code.subspan(kCallAt + 5).data();
+      context.Rsp -= sizeof back;
+      // NOLINTNEXTLINE(performance-no-int-to-ptr) -- Rsp is the thread's stack
+      std::memcpy(std::bit_cast<void*>(context.Rsp), static_cast<const void*>(&back), sizeof back);
+      context.Rax = 1;
+      const uint8_t* add = std::span(interrupted, kBusy.size()).subspan(2).data();
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- Rip is an address
+      context.Rip = reinterpret_cast<uintptr_t>(add);
+      EXPECT(SetThreadContext(handle, &context) != FALSE);
+
+      gml::host::HookSet hooks;
+      EXPECT(hooks.Add(interrupted, detour).has_value());
+      ResumeThread(handle);
+      thread.join();
+      EXPECT(result == 2);
+      EXPECT(AsFn(interrupted)(1) == 7);
+      const auto cleared = hooks.Clear();
+      EXPECT(cleared.removed == 1);
+    } else {
+      std::atomic_ref(*page.Flag()).store(1);  // lets it out of the spin
+      ResumeThread(handle);
+      thread.join();
     }
   }
 

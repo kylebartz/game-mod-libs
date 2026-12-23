@@ -1,8 +1,9 @@
 // Copyright 2026 Kyle Bartz
 // SPDX-License-Identifier: MIT
 
-// The host's hooks: safetyhook's inline hooks, refused where the patch would overwrite code after
-// the end of the hooked function. Windows only; used by host.cc and tests/hook_test.cc.
+// The host's hooks: inline hooks with safetyhook's trampolines, refused where the patch would
+// overwrite code after the end of the hooked function. Windows only; used by host.cc and
+// tests/hook_test.cc.
 #ifndef HOT_RELOAD_INTERNAL_GML_HOST_HOOKS_H_
 #define HOT_RELOAD_INTERNAL_GML_HOST_HOOKS_H_
 
@@ -23,10 +24,43 @@ namespace gml::host {
 // extent is unknown and the patch is allowed.
 [[nodiscard]] bool PatchFits(const uint8_t* target, size_t size);
 
-// A hook from `target` to `detour`, enabled. Built disabled first, so nothing is written when
-// PatchFits refuses it; the error says why it failed.
-[[nodiscard]] std::expected<safetyhook::InlineHook, std::string> CreateHook(void* target,
-                                                                            void* detour);
+// A hook from a target to a detour. safetyhook builds the trampoline (the target's first
+// instructions, moved, then a jump back to the rest), and the host writes the jump at the target
+// itself, with every other thread of the process suspended: safetyhook writes it while they run,
+// and a thread stopped between two of the instructions the jump overwrites would go on in the
+// middle of the jump (#17).
+class Hook {
+ public:
+  // Enabled. Nothing is written when it fails, as when PatchFits refuses it; the error says why.
+  [[nodiscard]] static std::expected<Hook, std::string> Create(void* target, void* detour);
+
+  Hook(Hook&& other) noexcept;
+  // Disables this hook first, if it is enabled.
+  Hook& operator=(Hook&& other) noexcept;
+  Hook(const Hook&) = delete;
+  Hook& operator=(const Hook&) = delete;
+  // Disables it, if it is enabled, and frees its trampoline: only for a hook no thread can be in.
+  ~Hook();
+
+  // Puts the target's own instructions back. The trampoline still runs them.
+  [[nodiscard]] std::expected<void, std::string> Disable();
+
+  [[nodiscard]] uint8_t* Target() const { return relocated_.target(); }
+  // The trampoline: the code that was at the target, callable.
+  template <typename T>
+  [[nodiscard]] T Original() const {
+    return relocated_.original<T>();
+  }
+
+ private:
+  Hook(safetyhook::InlineHook relocated, safetyhook::Allocation relay, std::vector<uint8_t> jump);
+  [[nodiscard]] std::expected<void, std::string> Enable();
+
+  safetyhook::InlineHook relocated_;  // never enabled by safetyhook: only its trampoline is used
+  safetyhook::Allocation relay_;      // a jump to the detour near the target, or none
+  std::vector<uint8_t> jump_;         // written over the target's first instructions
+  bool enabled_ = false;
+};
 
 // The hooks a mod installed, by target; thread-safe. Every call through a hook passes through its
 // trampoline, and a call can stay in a detour for as long as the detour likes (a lock, I/O, a long
@@ -58,8 +92,8 @@ class HookSet {
  private:
   mutable std::mutex mutex_;
   // Under mutex_.
-  std::vector<safetyhook::InlineHook> installed_;
-  std::vector<safetyhook::InlineHook> removed_;  // disabled or stuck; never freed
+  std::vector<Hook> installed_;
+  std::vector<Hook> removed_;  // disabled or stuck; never freed
 };
 
 }  // namespace gml::host

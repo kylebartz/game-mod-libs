@@ -118,7 +118,8 @@ holds a fake game, the host and a sample mod. On Windows,
 `powershell -ExecutionPolicy Bypass -File build/<preset>/stage/bin/reload-test.ps1` runs the
 end-to-end test, and `ctest --preset <preset>` the hook test (hand-assembled functions: a jmp stub,
 a rip-relative load, a short jcc, a VEX prologue, a function shorter than the jump, hooking while
-threads call it).
+threads call it, a thread stopped inside the bytes a hook overwrites, a call blocked in a detour
+across a reload, a hook that can't be removed).
 
 ## Writing a reloadable mod
 
@@ -139,7 +140,7 @@ and built into the host. The host is never shipped, so a mod ships none of it; o
 
 | Project | Version | License | Used for |
 |---|---|---|---|
-| [safetyhook](https://github.com/cursey/safetyhook) | 0.8.0 | BSL-1.0 | the host's inline hooks |
+| [safetyhook](https://github.com/cursey/safetyhook) | 0.8.0 | BSL-1.0 | the trampolines of the host's inline hooks |
 | [Zydis](https://github.com/zyantific/zydis) | 4.1.0, in safetyhook's amalgamation | MIT | decoding the instructions a hook moves |
 
 ## License

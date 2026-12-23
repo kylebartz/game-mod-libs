@@ -33,7 +33,7 @@ public header needs) stays on the target as PUBLIC.
 | `include/gml/mod_abi.h` | the contract, plain C: `gml_mod_host` (logging, hooks, reload state, the command handler), the mod's two exports, `GML_MOD_ABI_VERSION` |
 | `include/gml/mod.h` | C++ over it: `GML_MOD(init, shutdown)`, `gml::mod::Host` (`std::format`-style logging, typed `Hook`, `State<T>`, `OnCommand`), `Reply` |
 | `host/host.cc` | the host DLL: the ini, the log file, loading a copy of the mod and calling it under SEH, removing its hooks on unload, the command port, the file watcher |
-| `host/hooks.cc` | the hooks: safetyhook's inline hooks, refused when the patch would overwrite code past the function's end (`PatchFits`, from the unwind table); `HookSet`, the mod's hooks, whose trampolines are never freed, since a call may still be in a detour or a trampoline |
+| `host/hooks.cc` | the hooks: inline hooks on safetyhook's trampolines, the jump written by the host with every other thread suspended and any stopped inside the overwritten instructions moved into the trampoline (`Hook`), refused when the patch would overwrite code past the function's end (`PatchFits`, from the unwind table); `HookSet`, the mod's hooks, whose trampolines are never freed, since a call may still be in a detour or a trampoline |
 | `examples/fake-game`, `examples/sample-mod` | a stand-in game and a mod built twice, for `tests/reload-test.ps1` |
 | `tests/log_format_test.cc` | `mod.h`'s logging against a fake host, on any platform (CTest) |
 | `tests/hook_test.cc` | the hooks on hand-assembled functions with unwind entries, Windows (CTest) |
@@ -84,7 +84,7 @@ Where the code meets something it doesn't control ([entry-points](standards/entr
 
 *   **The mod contract** (`mod_abi.h`): calls between the host and a mod, both ways, in C. The host
     wraps its calls into the mod in SEH (`CallInit`, `CallCommand`, `CallShutdown`).
-*   **Windows and the game**: the host's `DllMain` (only starts the start thread), safetyhook's
+*   **Windows and the game**: the host's `DllMain` (only starts the start thread), the host's
     patches of game code (only through `gml_mod_host.hook`).
 *   **The Archipelago server**: everything it sends is parsed on the I/O thread, with apclientpp's
     and nlohmann/json's exceptions caught there; malformed packets are dropped with a `Log` event.
