@@ -36,8 +36,6 @@
 #include <utility>
 #include <vector>
 
-#include <safetyhook.hpp>
-
 #include "gml/mod.h"
 #include "hooks.hpp"
 
@@ -133,8 +131,7 @@ std::string narrow(const fs::path& path) {
 std::mutex state_mutex;
 std::map<std::string, Block> blocks;
 
-std::mutex hook_mutex;
-std::vector<safetyhook::InlineHook> hooks;  // installed by the loaded mod
+gml::host::HookSet hooks;  // installed by the loaded mod
 
 void host_log(void* /*unused*/, gml_mod_log_level level, const char* message) {
   log_line(level_name(level), "mod", (message != nullptr) ? message : "");
@@ -142,25 +139,16 @@ void host_log(void* /*unused*/, gml_mod_log_level level, const char* message) {
 
 int host_hook(void* /*unused*/, void* target, void* detour, void** original) {
   if (target == nullptr || detour == nullptr || original == nullptr) return -1;
-  std::scoped_lock const lock(hook_mutex);
-  auto hook = gml::host::create_hook(target, detour);
-  if (!hook) {
-    logf("ERROR", "hook at {} failed: {}", target, hook.error());
+  auto added = hooks.add(target, detour);
+  if (!added) {
+    logf("ERROR", "hook at {} failed: {}", target, added.error());
     return -1;
   }
-  *original = hook->original<void*>();
-  hooks.push_back(std::move(*hook));
+  *original = *added;
   return 0;
 }
 
-int host_unhook(void* /*unused*/, void* target) {
-  std::scoped_lock const lock(hook_mutex);
-  auto it =
-      std::ranges::find(hooks, static_cast<std::uint8_t*>(target), &safetyhook::InlineHook::target);
-  if (it == hooks.end()) return -1;
-  hooks.erase(it);  // the hook's destructor puts the original bytes back
-  return 0;
-}
+int host_unhook(void* /*unused*/, void* target) { return hooks.remove(target) ? 0 : -1; }
 
 void* host_state(void* /*unused*/, const char* name, size_t size) {
   if (name == nullptr) return nullptr;
@@ -176,22 +164,9 @@ void* host_state(void* /*unused*/, const char* name, size_t size) {
 }
 
 void remove_all_hooks() {
-  std::vector<safetyhook::InlineHook> removed;
-  {
-    std::scoped_lock const lock(hook_mutex);
-    removed.swap(hooks);
-  }
-  if (removed.empty()) return;
-  // Disabling restores the original bytes (safetyhook also moves any thread that is in the middle
-  // of them). Then give calls already inside a trampoline time to leave it before freeing it.
-  for (auto& hook : removed) {
-    if (!hook.disable()) logf("ERROR", "unhooking {} failed", static_cast<void*>(hook.target()));
-  }
-  // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the time calls need to leave a trampoline
-  Sleep(100);
-  const size_t count = removed.size();
-  removed.clear();
-  logf("INFO", "removed the mod's {} hook(s)", count);
+  const auto cleared = hooks.clear();
+  for (const void* target : cleared.stuck) logf("ERROR", "unhooking {} failed", target);
+  if (cleared.removed != 0) logf("INFO", "removed the mod's {} hook(s)", cleared.removed);
 }
 
 // --- the mod's command handler (set from init, or from any of the mod's threads) ---
@@ -453,11 +428,7 @@ std::string run_command(const std::string& line) {
 
   if (command == "status") {
     std::scoped_lock const lock(mod_mutex);
-    size_t hook_count = 0;
-    {
-      std::scoped_lock const hooks_lock(hook_mutex);
-      hook_count = hooks.size();
-    }
+    size_t const hook_count = hooks.size();
     bool commands = false;
     {
       std::scoped_lock const handler_lock(command_mutex);

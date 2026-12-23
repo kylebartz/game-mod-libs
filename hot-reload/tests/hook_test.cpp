@@ -2,7 +2,8 @@
 // with an unwind entry so the guard sees its extent as it would in a game's image. The cases are
 // those code-vein-ap's evaluation of safetyhook names (kylebartz/code-vein-ap#36): a jmp stub, a
 // rip-relative first instruction, a short jcc, a VEX prologue, a function shorter than the jump
-// with a neighbour after it or padding, and hooking while other threads call the function.
+// with a neighbour after it or padding, and hooking and unhooking (HookSet, as the host does)
+// while other threads call the function.
 
 #include <windows.h>
 
@@ -199,7 +200,9 @@ int run_cases() {
   }
   EXPECT(as_fn(padded)(1) == 2);
 
-  {  // hooked and unhooked while other threads call it: every call returns one or the other
+  {  // hooked and unhooked as the host does it, while other threads call the function: every call
+     // returns one or the other, and no call runs into a freed trampoline
+    gml::host::HookSet hooks;
     std::atomic<bool> stop{false};
     std::atomic<int> wrong{0};
     std::vector<std::thread> callers;
@@ -214,12 +217,18 @@ int run_cases() {
       });
     }
     for (int cycle = 0; cycle < 200; ++cycle) {
-      auto hook = gml::host::create_hook(busy, detour);
-      EXPECT(hook.has_value());
-      if (!hook) break;
+      auto original = hooks.add(busy, detour);
+      EXPECT(original.has_value());
+      if (!original) break;
+      EXPECT(hooks.remove(busy));
     }
+    EXPECT(hooks.add(busy, detour).has_value());  // installed when the mod is unloaded
+    const auto cleared = hooks.clear();
     stop = true;
     for (auto& caller : callers) caller.join();
+    EXPECT(cleared.removed == 1);
+    EXPECT(cleared.stuck.empty());
+    EXPECT(hooks.size() == 0);
     EXPECT(wrong.load() == 0);
     EXPECT(as_fn(busy)(1) == 2);
   }

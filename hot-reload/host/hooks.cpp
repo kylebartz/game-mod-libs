@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <safetyhook.hpp>
 
@@ -70,6 +72,56 @@ std::expected<safetyhook::InlineHook, std::string> create_hook(void* target, voi
   }
   if (auto enabled = hook->enable(); !enabled) return std::unexpected(describe(enabled.error()));
   return std::move(*hook);
+}
+
+std::expected<void*, std::string> HookSet::add(void* target, void* detour) {
+  std::scoped_lock const lock(mutex_);
+  auto hook = create_hook(target, detour);
+  if (!hook) return std::unexpected(std::move(hook.error()));
+  installed_.push_back(std::move(*hook));
+  return installed_.back().original<void*>();
+}
+
+bool HookSet::remove(void* target) {
+  std::scoped_lock const lock(mutex_);
+  auto it = std::ranges::find(installed_, static_cast<std::uint8_t*>(target),
+                              &safetyhook::InlineHook::target);
+  if (it == installed_.end()) return false;
+  const bool disabled = it->disable().has_value();
+  (disabled ? retired_ : stuck_).push_back(std::move(*it));
+  installed_.erase(it);
+  return disabled;
+}
+
+std::size_t HookSet::size() const {
+  std::scoped_lock const lock(mutex_);
+  return installed_.size();
+}
+
+HookSet::Cleared HookSet::clear() {
+  std::vector<safetyhook::InlineHook> installed;
+  std::vector<safetyhook::InlineHook> retired;
+  {
+    std::scoped_lock const lock(mutex_);
+    installed.swap(installed_);
+    retired.swap(retired_);
+  }
+  Cleared cleared{.removed = installed.size(), .stuck = {}};
+  // Disabling restores the original bytes (and moves any thread in the middle of them).
+  for (auto& hook : installed) {
+    if (hook.disable()) {
+      retired.push_back(std::move(hook));
+    } else {
+      cleared.stuck.push_back(hook.target());
+      std::scoped_lock const lock(mutex_);
+      stuck_.push_back(std::move(hook));
+    }
+  }
+  if (retired.empty()) return cleared;
+  // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the time calls need to leave a trampoline
+  Sleep(100);
+  retired.clear();  // frees the trampolines
+  return cleared;
 }
 
 }  // namespace gml::host
