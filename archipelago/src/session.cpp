@@ -54,7 +54,12 @@ static std::function<void(std::string)>& ap_log_sink() {
   thread_local std::function<void(std::string)> sink;
   return sink;
 }
-static int ap_vlog(const char* format, va_list args) {
+#if defined(__clang__) || defined(__GNUC__)
+#define GML_AP_PRINTF(fmt, first) __attribute__((format(printf, fmt, first)))
+#else
+#define GML_AP_PRINTF(fmt, first)
+#endif
+GML_AP_PRINTF(1, 0) static int ap_vlog(const char* format, va_list args) {
   char buf[1024];
   std::vsnprintf(buf, sizeof buf, format, args);
   std::string text = buf;
@@ -63,14 +68,14 @@ static int ap_vlog(const char* format, va_list args) {
   if (ap_log_sink()) ap_log_sink()(std::move(text));
   return 0;
 }
-static int ap_printf(const char* format, ...) {
+GML_AP_PRINTF(1, 2) static int ap_printf(const char* format, ...) {
   va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
   va_start(args, format);
   ap_vlog(format, args);
   va_end(args);
   return 0;
 }
-static int ap_fprintf(std::FILE* /*unused*/, const char* format, ...) {
+GML_AP_PRINTF(2, 3) static int ap_fprintf(std::FILE* /*unused*/, const char* format, ...) {
   va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
   va_start(args, format);
   ap_vlog(format, args);

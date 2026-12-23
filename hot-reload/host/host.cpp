@@ -22,12 +22,12 @@
 #include <algorithm>
 #include <array>
 #include <climits>
-#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <format>
 #include <map>
 #include <mutex>
 #include <string>
@@ -79,30 +79,27 @@ std::mutex log_mutex;
 FILE* log_file;
 std::deque<std::string> recent;
 constexpr size_t kRecentMax = 1000;
+constexpr size_t kLineMax = 1400;  // a mod's line is cut here, so `recent` stays bounded
 
-void log_line(const char* level, const char* source, const char* message) {
+void log_line(std::string_view level, std::string_view source, std::string_view message) {
   SYSTEMTIME t;
   GetLocalTime(&t);
-  char line[1400];
-  std::snprintf(line, sizeof line, "%02u:%02u:%02u.%03u %-5s %-4s %s", t.wHour, t.wMinute,
-                t.wSecond, t.wMilliseconds, level, source, message);
+  std::string line = std::format("{:02}:{:02}:{:02}.{:03} {:<5} {:<4} {}", t.wHour, t.wMinute,
+                                 t.wSecond, t.wMilliseconds, level, source, message);
+  if (line.size() > kLineMax) line.resize(kLineMax);
   std::scoped_lock const lock(log_mutex);
   if (log_file != nullptr) {
-    std::fputs(line, log_file);
+    std::fputs(line.c_str(), log_file);
     std::fputc('\n', log_file);
     std::fflush(log_file);
   }
-  recent.emplace_back(line);
+  recent.push_back(std::move(line));
   if (recent.size() > kRecentMax) recent.pop_front();
 }
 
-void logf(const char* level, const char* format, ...) {
-  char message[1200];
-  va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
-  va_start(args, format);
-  std::vsnprintf(message, sizeof message, format, args);
-  va_end(args);
-  log_line(level, "host", message);
+template <class... Args>
+void logf(std::string_view level, std::format_string<Args...> format, Args&&... args) {
+  log_line(level, "host", std::format(format, std::forward<Args>(args)...));
 }
 
 const char* level_name(gml_mod_log_level level) {
@@ -148,7 +145,7 @@ int host_hook(void* /*unused*/, void* target, void* detour, void** original) {
   std::scoped_lock const lock(hook_mutex);
   auto hook = gml::host::create_hook(target, detour);
   if (!hook) {
-    logf("ERROR", "hook at %p failed: %s", target, hook.error().c_str());
+    logf("ERROR", "hook at {} failed: {}", target, hook.error());
     return -1;
   }
   *original = hook->original<void*>();
@@ -188,13 +185,13 @@ void remove_all_hooks() {
   // Disabling restores the original bytes (safetyhook also moves any thread that is in the middle
   // of them). Then give calls already inside a trampoline time to leave it before freeing it.
   for (auto& hook : removed) {
-    if (!hook.disable()) logf("ERROR", "unhooking %p failed", static_cast<void*>(hook.target()));
+    if (!hook.disable()) logf("ERROR", "unhooking {} failed", static_cast<void*>(hook.target()));
   }
   // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the time calls need to leave a trampoline
   Sleep(100);
   const size_t count = removed.size();
   removed.clear();
-  logf("INFO", "removed the mod's %zu hook(s)", count);
+  logf("INFO", "removed the mod's {} hook(s)", count);
 }
 
 // --- the mod's command handler (set from init, or from any of the mod's threads) ---
@@ -254,14 +251,10 @@ bool call_shutdown(gml_mod_shutdown_fn shutdown, DWORD* exception) {
   }
 }
 
-bool fail(const char* format, ...) {
-  char message[1200];
-  va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
-  va_start(args, format);
-  std::vsnprintf(message, sizeof message, format, args);
-  va_end(args);
-  last_error = message;
-  log_line("ERROR", "host", message);
+template <class... Args>
+bool fail(std::format_string<Args...> format, Args&&... args) {
+  last_error = std::format(format, std::forward<Args>(args)...);
+  log_line("ERROR", "host", last_error);
   return false;
 }
 
@@ -278,7 +271,7 @@ bool load() {
   if (mod_loaded) return true;
   if (config.mod.empty()) return fail("no mod configured (mod = ... in hot-reload-host.ini)");
   if (!file_write_time(config.mod, &attempted_write_time)) {
-    return fail("no mod at %s", narrow(config.mod).c_str());
+    return fail("no mod at {}", narrow(config.mod));
   }
 
   // Load a copy, so the build can overwrite the original while this one is in use. Each attempt
@@ -289,7 +282,7 @@ bool load() {
   fs::create_directories(dir, ec);
   fs::path const copy = dir / config.mod.filename();
   if (!fs::copy_file(config.mod, copy, fs::copy_options::overwrite_existing, ec)) {
-    return fail("copying the mod to %s failed: %s", narrow(copy).c_str(), ec.message().c_str());
+    return fail("copying the mod to {} failed: {}", narrow(copy), ec.message());
   }
   fs::path const pdb = fs::path(config.mod).replace_extension(".pdb");
   if (fs::exists(pdb, ec)) {
@@ -297,8 +290,7 @@ bool load() {
   }
 
   HMODULE module = LoadLibraryW(copy.c_str());
-  if (module == nullptr)
-    return fail("loading %s failed (error %lu)", narrow(copy).c_str(), GetLastError());
+  if (module == nullptr) return fail("loading {} failed (error {})", narrow(copy), GetLastError());
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) -- exports have mod.h's types
   auto init = reinterpret_cast<gml_mod_init_fn>(GetProcAddress(module, GML_MOD_INIT_NAME));
   auto shutdown =
@@ -306,8 +298,8 @@ bool load() {
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
   if ((init == nullptr) || (shutdown == nullptr)) {
     FreeLibrary(module);  // none of its code has run yet
-    return fail("%s does not export %s and %s", narrow(config.mod.filename()).c_str(),
-                GML_MOD_INIT_NAME, GML_MOD_SHUTDOWN_NAME);
+    return fail("{} does not export {} and {}", narrow(config.mod.filename()), GML_MOD_INIT_NAME,
+                GML_MOD_SHUTDOWN_NAME);
   }
 
   current_host =
@@ -319,15 +311,15 @@ bool load() {
     remove_all_hooks();  // the module stays mapped: hooks or threads may have run its code
     forget_command_handler();
     if (exception != 0U)
-      return fail("the mod crashed in %s (exception 0x%08lx)", GML_MOD_INIT_NAME, exception);
-    return fail("the mod's %s returned %d", GML_MOD_INIT_NAME, result);
+      return fail("the mod crashed in {} (exception {:#010x})", GML_MOD_INIT_NAME, exception);
+    return fail("the mod's {} returned {}", GML_MOD_INIT_NAME, result);
   }
 
   mod_module = module;
   mod_shutdown = shutdown;
   mod_loaded = true;
   last_error.clear();
-  logf("INFO", "loaded %s (generation %u)", narrow(config.mod.filename()).c_str(), generation);
+  logf("INFO", "loaded {} (generation {})", narrow(config.mod.filename()), generation);
   ++generation;
   return true;
 }
@@ -337,7 +329,7 @@ void unload() {
   if (!mod_loaded) return;
   DWORD exception = 0;
   if (!call_shutdown(mod_shutdown, &exception)) {
-    logf("ERROR", "the mod crashed in %s (exception 0x%08lx)", GML_MOD_SHUTDOWN_NAME, exception);
+    logf("ERROR", "the mod crashed in {} (exception {:#010x})", GML_MOD_SHUTDOWN_NAME, exception);
   }
   remove_all_hooks();
   forget_command_handler();
@@ -408,9 +400,7 @@ std::string json_string(const std::string& s) {
         break;
       default:
         if (static_cast<unsigned char>(c) < 0x20) {
-          char escaped[8];
-          std::snprintf(escaped, sizeof escaped, "\\u%04x", c);
-          out += escaped;
+          out += std::format("\\u{:04x}", static_cast<unsigned>(c));
         } else {
           out += c;
         }
@@ -444,11 +434,9 @@ std::string run_mod_command(const std::string& line) {
   DWORD exception = 0;
   int const result = call_command(handler, user, line.c_str(), append_reply, &reply, &exception);
   if (exception != 0U) {
-    logf("ERROR", "the mod crashed handling the command \"%s\" (exception 0x%08lx)", line.c_str(),
+    logf("ERROR", "the mod crashed handling the command \"{}\" (exception {:#010x})", line,
          exception);
-    char error[96];
-    std::snprintf(error, sizeof error, "error: the mod crashed (exception 0x%08lx)\n", exception);
-    return error;
+    return std::format("error: the mod crashed (exception {:#010x})\n", exception);
   }
   if (result != 0) {
     return std::string("error: unknown command; host commands: ") + kHostCommands +
@@ -475,13 +463,10 @@ std::string run_command(const std::string& line) {
       std::scoped_lock const handler_lock(command_mutex);
       commands = command_handler != nullptr;
     }
-    char numbers[192];
-    std::snprintf(numbers, sizeof numbers,
-                  "\"loaded\":%s,\"generation\":%u,\"hooks\":%zu,\"commands\":%s,\"pid\":%lu,"
-                  "\"abi\":%d",
-                  mod_loaded ? "true" : "false", mod_loaded ? generation - 1 : generation,
-                  hook_count, commands ? "true" : "false", GetCurrentProcessId(),
-                  GML_MOD_ABI_VERSION);
+    std::string const numbers =
+        std::format(R"("loaded":{},"generation":{},"hooks":{},"commands":{},"pid":{},"abi":{})",
+                    mod_loaded, mod_loaded ? generation - 1 : generation, hook_count, commands,
+                    GetCurrentProcessId(), GML_MOD_ABI_VERSION);
     return "{\"mod\":" + json_string(narrow(config.mod)) + "," + numbers +
            ",\"lastError\":" + json_string(last_error) + "}\n";
   }
@@ -544,11 +529,11 @@ DWORD WINAPI server_thread(LPVOID /*unused*/) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- the sockets API's address type
   if (bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0 ||
       listen(listener, 4) != 0) {
-    logf("ERROR", "cannot listen on 127.0.0.1:%d (error %d)", config.port, WSAGetLastError());
+    logf("ERROR", "cannot listen on 127.0.0.1:{} (error {})", config.port, WSAGetLastError());
     closesocket(listener);
     return 0;
   }
-  logf("INFO", "commands on 127.0.0.1:%d", config.port);
+  logf("INFO", "commands on 127.0.0.1:{}", config.port);
   for (;;) {
     SOCKET const client = accept(listener, nullptr, nullptr);
     // NOLINTNEXTLINE(modernize-use-integer-sign-comparison) -- INVALID_SOCKET is (SOCKET)~0
@@ -569,7 +554,7 @@ void read_config() {
       static_cast<int>(GetPrivateProfileIntW(L"hot-reload", L"port", config.port, ini.c_str()));
   config.watch = GetPrivateProfileIntW(L"hot-reload", L"watch", 1, ini.c_str()) != 0;
   std::error_code ec;
-  if (!fs::exists(ini, ec)) logf("WARN", "no %s: using defaults", narrow(ini).c_str());
+  if (!fs::exists(ini, ec)) logf("WARN", "no {}: using defaults", narrow(ini));
 }
 
 DWORD WINAPI startup_thread(LPVOID /*unused*/) {
@@ -580,7 +565,7 @@ DWORD WINAPI startup_thread(LPVOID /*unused*/) {
   self_dir = self_path.parent_path();
   log_file = _wfsopen((self_dir / self_path.stem()).concat(L".log").c_str(), L"w", _SH_DENYWR);
 
-  logf("INFO", "hot-reload host " GML_VERSION " in pid %lu", GetCurrentProcessId());
+  logf("INFO", "hot-reload host " GML_VERSION " in pid {}", GetCurrentProcessId());
   read_config();
   load();
   // Both threads run until the process exits: nothing unloads the host.

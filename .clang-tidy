@@ -71,19 +71,17 @@ Checks: >-
 # - readability-identifier-length: short names in small scopes (i, n, c) read fine; naming is
 #   judged at the call site (docs/standards/naming.md).
 #
-# Debt, with the findings counted when it was recorded (2026-12-22) and the change that fixes them:
-# - cppcoreguidelines-pro-type-vararg (33: host 26, session.cpp 3, mod.hpp 4): the host's own
-#   printf-style logging and apclientpp's redirect, std::format (#8); mod.hpp's are its printf
-#   style, kept while mods use it (GML_MOD_FORMAT is the other). Off for good in the tests and
-#   hot-reload/examples, which print.
-# - cppcoreguidelines-avoid-c-arrays, modernize-avoid-c-arrays (8), and
-#   cppcoreguidelines-pro-bounds-array-to-pointer-decay (17): the char buffers that snprintf and
-#   vsnprintf format into (host, items.cpp, session.cpp); std::format (#8).
+# Debt, with the findings counted (last 2026-12-22) and the change that fixes them:
+# - cppcoreguidelines-pro-type-vararg (7: items.cpp 1, session.cpp 2, mod.hpp 4): items.cpp's
+#   fingerprint, std::format with the C++ standard (#8); session.cpp's are apclientpp's printf
+#   redirect and mod.hpp's its printf style, kept while mods use it (GML_MOD_FORMAT is the
+#   other). Off for good in the tests and hot-reload/examples, which print.
+# - cppcoreguidelines-avoid-c-arrays, modernize-avoid-c-arrays (2), and
+#   cppcoreguidelines-pro-bounds-array-to-pointer-decay (4): the char buffers that snprintf and
+#   vsnprintf format into (items.cpp, session.cpp), with the vararg calls above.
 # - modernize-use-nodiscard (53, the public headers): a consumer that drops a result would get a
 #   new warning, so it comes with the next incompatible change to the public headers (a
 #   project(VERSION) bump); new functions get it in review (docs/standards/errors.md).
-# - -Wformat-nonliteral (3, a compiler warning: cmake/options.cmake): the host's logging and
-#   apclientpp's redirect passing their format on (#8).
 WarningsAsErrors: "*"
 HeaderFilterRegex: ".*/(hot-reload|archipelago)/(include|src|host|tests|examples)/.*"
 SystemHeaders: false
@@ -104,8 +102,10 @@ CheckOptions:
   # lost), and MSVC's node containers allocate when moved, which would flag every move. std::visit
   # throws only for a variant a throwing assignment left empty, and a stream (ios_base::failure)
   # only with exceptions() on, or bad_cast for a locale without its facets; nothing here does any.
+  # std::format_error comes only from a format string read at run time: ours are checked when
+  # compiled (std::format_string).
   bugprone-exception-escape.FunctionsThatShouldNotThrow: "DllMain,startup_thread,server_thread,watch_thread,host_log,host_hook,host_unhook,host_state,host_set_command_handler,append_reply,gml_mod_init,gml_mod_shutdown,dispatch"
-  bugprone-exception-escape.IgnoredExceptions: "bad_alloc,bad_array_new_length,bad_variant_access,failure,bad_cast"
+  bugprone-exception-escape.IgnoredExceptions: "bad_alloc,bad_array_new_length,bad_variant_access,failure,bad_cast,format_error"
   # Windows SDK headers are meant to be reached through windows.h, not included one by one.
   misc-include-cleaner.IgnoreHeaders: ".*/(um|shared|ucrt|crt/include)/.*"
   # Today's worst function (items.cpp plan_resync); lowered as functions are simplified, never

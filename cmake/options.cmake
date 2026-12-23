@@ -22,9 +22,6 @@ set(
   -Wnull-dereference
   -Wconversion
   -Wsign-conversion
-  # Debt (#8, .clang-tidy): the host's logging and apclientpp's redirect pass their format on (3
-  # places); with the host on std::format, this goes.
-  -Wno-format-nonliteral
 )
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
   target_compile_options(
