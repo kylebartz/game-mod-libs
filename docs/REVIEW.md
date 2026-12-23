@@ -25,7 +25,7 @@ markers and the tests; review doesn't repeat a check, and doesn't argue with one
 ## Inputs
 
 - **The diff and its base revision.** The review is of `base..head`, not of a working tree that
-  moved on.
+  moved on: the code is read as of head, whatever the checkout holds.
 - **The why**: the issue the change answers, or its description and commit messages.
 - **The verification outcomes**: what each command showed (`task verify` passed; the fake-server
   tests went from 30.5 s to 31.7 s; the test was red on the old code), not only which commands

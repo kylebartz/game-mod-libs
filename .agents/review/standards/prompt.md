@@ -17,7 +17,8 @@ in `docs/standards/` (each with its `rule`, **Why** and **Boundary test**), and 
 
 What you are given is described in the frontmatter above. The repository is checked out, so you
 can read any file at either revision, and the history, to judge a construct the diff only
-touches.
+touches. The checkout may be at neither: unless head is "working tree", read the code as of head
+(`git show <head>:<path>`), never from the files on disk.
 
 Hold to these, which are where reviews go wrong:
 
