@@ -50,7 +50,12 @@ markers and the tests; review doesn't repeat a check, and doesn't argue with one
 6. Treat every stated reason as a claim to check against the code, not as an answer:
    - **the why's claims**: a change that says it achieves something ("every caller now gets the
      error", "the cache is written once") achieves it everywhere it touches, or says where it
-     doesn't;
+     doesn't. Every number and every part of a compound claim is checked, not only the one that
+     is easiest to check ("moved 12 callers, 3 left" is two counts);
+   - **the causes it names**: when the why says what caused the problem it answers (a tool, a
+     check, a process: "the writer ignores its errors, so the cache went stale") and the change
+     doesn't fix that cause, it is a `follow-up-issue` finding, unless the why names the issue
+     that holds it;
    - **each marker's reason**: a `NOLINT` or `std-exception` whose reason doesn't describe what the
      code does is a defect, however reasonable it sounds.
 7. Write the findings. Then check each against the diff once more, and drop any that the code or
