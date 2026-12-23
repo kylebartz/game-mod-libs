@@ -12,7 +12,8 @@
       matchStrings: [
         // URL https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.xz
         // URL https://github.com/cursey/safetyhook/releases/download/v0.8.0/safetyhook-amalgamated-zydis.zip
-        "URL https://github\\.com/(?<depName>[^/\\s]+/[^/\\s]+)/(?:releases/download|archive/refs/tags)/(?:v|mbedtls-)?(?<currentValue>\\d[^/\\s]*?)(?:\\.tar\\.gz|/\\S*)\\s",
+        // or, wrapped by gersemi when it is long, URL alone with the address on the next line
+        "URL\\s+https://github\\.com/(?<depName>[^/\\s]+/[^/\\s]+)/(?:releases/download|archive/refs/tags)/(?:v|mbedtls-)?(?<currentValue>\\d[^/\\s]*?)(?:\\.tar\\.gz|/\\S*)\\s",
       ],
       datasourceTemplate: "github-releases",
       extractVersionTemplate: "^(?:v|mbedtls-)?(?<version>\\d+(?:\\.\\d+)+)$",
