@@ -15,7 +15,10 @@ set(CMAKE_CXX_COMPILER_TARGET x86_64-pc-windows-msvc)
 
 set(sdk "$ENV{WINSDK_DIR}")
 if(NOT IS_DIRECTORY "${sdk}/crt/include" OR NOT IS_DIRECTORY "${sdk}/sdk/include/um")
-  message(FATAL_ERROR "WINSDK_DIR must point at a splatted MSVC CRT and Windows SDK (got '${sdk}'); use the Nix dev shell or `xwin splat`")
+  message(
+    FATAL_ERROR
+    "WINSDK_DIR must point at a splatted MSVC CRT and Windows SDK (got '${sdk}'); use the Nix dev shell or `xwin splat`"
+  )
 endif()
 
 set(flags "")

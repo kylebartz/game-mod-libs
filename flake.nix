@@ -38,24 +38,27 @@
       native = pkgs.mkShell {packages = native;};
     });
 
-    # `nix fmt`: clang-format (the dev shell's, so versions match) for C/C++, alejandra for Nix.
+    # `nix fmt`: clang-format (the dev shell's, so versions match) for C/C++, gersemi for CMake
+    # (`.gersemirc`), alejandra for Nix.
     # `nix fmt -- --check` changes nothing and fails if a file isn't formatted. Files not tracked
     # yet are included, so a new file is formatted before its first commit.
     formatter = forAll (pkgs:
       pkgs.writeShellApplication {
         name = "fmt";
-        runtimeInputs = [pkgs.llvmPackages.clang-unwrapped pkgs.alejandra];
+        runtimeInputs = [pkgs.llvmPackages.clang-unwrapped pkgs.gersemi pkgs.alejandra];
         text = ''
           cd "$(git rev-parse --show-toplevel)"
           files() { git ls-files -z --cached --others --exclude-standard -- "$@"; }
           if [[ ''${1:-} == --check ]]; then
             status=0
             files '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format --dry-run -Werror || status=1
+            files 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake' | xargs -0 -r gersemi --check -q || status=1
             files '*.nix' | xargs -0 -r alejandra -q --check || status=1
             ((status == 0)) || echo "Not formatted: run task fmt" >&2
             exit "$status"
           fi
           files '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format -i
+          files 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake' | xargs -0 -r gersemi -i -q
           files '*.nix' | xargs -0 -r alejandra -q
         '';
       });

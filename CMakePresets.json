@@ -14,33 +14,60 @@
       }
     },
     {
+      "name": "strict",
+      "hidden": true,
+      "cacheVariables": { "CMAKE_COMPILE_WARNING_AS_ERROR": "ON" },
+      "warnings": { "dev": true, "uninitialized": true },
+      "errors": { "dev": true }
+    },
+    {
+      "name": "windows",
+      "hidden": true,
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "not-windows",
+      "hidden": true,
+      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
       "name": "msvc",
-      "inherits": "base",
+      "inherits": ["base", "windows"],
       "displayName": "Windows: MSVC (run from a Visual Studio developer prompt)",
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "cacheVariables": { "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl" }
     },
     {
       "name": "cross",
-      "inherits": "base",
+      "inherits": ["base", "not-windows"],
       "displayName": "Linux/macOS: clang-cl cross build (run in the Nix dev shell)",
-      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "toolchainFile": "${sourceDir}/cmake/clang-cl-cross.cmake"
     },
     {
+      "name": "msvc-strict",
+      "inherits": ["strict", "msvc"],
+      "displayName": "msvc with the compiler's and CMake's warnings as errors (task verify, CI)"
+    },
+    {
+      "name": "cross-strict",
+      "inherits": ["strict", "cross"],
+      "displayName": "cross with the compiler's and CMake's warnings as errors"
+    },
+    {
       "name": "native",
-      "inherits": "base",
-      "displayName": "Linux/macOS: native build of the portable libraries and their tests (Nix dev shell)",
-      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+      "inherits": ["strict", "base", "not-windows"],
+      "displayName": "Linux/macOS: native build of the portable libraries and their tests, warnings as errors (Nix dev shell)"
     }
   ],
   "buildPresets": [
     { "name": "msvc", "configurePreset": "msvc", "targets": ["install"] },
     { "name": "cross", "configurePreset": "cross", "targets": ["install"] },
+    { "name": "msvc-strict", "configurePreset": "msvc-strict", "targets": ["install"] },
+    { "name": "cross-strict", "configurePreset": "cross-strict", "targets": ["install"] },
     { "name": "native", "configurePreset": "native", "targets": ["install"] }
   ],
   "testPresets": [
     { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true } },
+    { "name": "msvc-strict", "configurePreset": "msvc-strict", "output": { "outputOnFailure": true } },
     { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true } }
   ],
   "workflowPresets": [
@@ -48,7 +75,8 @@
       "name": "msvc",
       "steps": [
         { "type": "configure", "name": "msvc" },
-        { "type": "build", "name": "msvc" }
+        { "type": "build", "name": "msvc" },
+        { "type": "test", "name": "msvc" }
       ]
     },
     {
@@ -56,6 +84,21 @@
       "steps": [
         { "type": "configure", "name": "cross" },
         { "type": "build", "name": "cross" }
+      ]
+    },
+    {
+      "name": "msvc-strict",
+      "steps": [
+        { "type": "configure", "name": "msvc-strict" },
+        { "type": "build", "name": "msvc-strict" },
+        { "type": "test", "name": "msvc-strict" }
+      ]
+    },
+    {
+      "name": "cross-strict",
+      "steps": [
+        { "type": "configure", "name": "cross-strict" },
+        { "type": "build", "name": "cross-strict" }
       ]
     },
     {

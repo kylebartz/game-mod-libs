@@ -32,11 +32,12 @@ A rule lives in one of two places:
 | Check | Rule it holds | Where | Since |
 |---|---|---|---|
 | clang-format | formatting (Google style, 100 columns) | `.clang-format`, `task fmt` | now |
-| Compiler warnings | `/W4` (MSVC), `-Wall -Wextra` (gcc, clang), as errors in `task verify` | the libraries' `CMakeLists.txt` | now |
+| Compiler warnings | `/W4` (MSVC), `-Wall -Wextra` (gcc, clang), on our targets only, as errors in the strict presets (`task verify`); dependencies' headers are SYSTEM | `cmake/options.cmake` (`gml_options`) | now |
+| CMake warnings | developer warnings are errors in the strict presets; uninitialised variables are reported | `CMakePresets.json` (`strict`) | now |
 | `task verify` | everything here, the same locally and in CI | `Taskfile.yaml`, CI runs it as is | now |
 | Pinned downloads | every dependency fetched with a hash | `URL_HASH` in the `CMakeLists.txt`; Renovate refreshes it | now |
 | clang-tidy | static analysis, naming ([naming](naming.md)), banned functions | `.clang-tidy` | #6 |
-| gersemi | CMake formatting | `task fmt` | #7 |
+| gersemi | CMake formatting | `.gersemirc`, `task fmt` | now |
 
 ## Debt
 

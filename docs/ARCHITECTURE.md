@@ -19,7 +19,12 @@ don't depend on each other.
 Everything a consumer can include is under an `include/gml/` folder; `src/` is private.
 Dependencies are fetched by CMake as release archives pinned by hash and compiled into the
 libraries' own static targets (`gml_archipelago_zlib`, `gml_minhook`, ...), so their own CMake
-builds and install rules stay out of the consumer's build.
+builds and install rules stay out of the consumer's build. Their include directories are SYSTEM,
+and their sources are compiled without warnings (`gml_third_party`).
+
+Our own targets link `gml_options` (`cmake/options.cmake`) PRIVATE: the warnings, the C++
+standard and the common definitions. A requirement a consumer must meet too (the standard a
+public header needs) stays on the target as PUBLIC.
 
 ## hot-reload
 

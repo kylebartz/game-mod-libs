@@ -18,8 +18,10 @@ building the repository.
 - `docs/`: the code standards (`standards/`) and the current structure (`ARCHITECTURE.md`). Each
   library also has an `AGENTS.md` with its own rules.
 - `cmake/clang-cl-cross.cmake`: the cross toolchain (clang-cl against `$WINSDK_DIR`).
+- `cmake/options.cmake`: `gml_options`, the warnings, standard and definitions of our own targets.
 - `CMakePresets.json`: `msvc` (Windows), `cross` (clang-cl from Linux/macOS), `native` (the
-  portable parts and their tests).
+  portable parts and their tests; always strict); `msvc-strict` and `cross-strict` with the
+  compiler's and CMake's warnings as errors.
 - `flake.nix`: the dev shells (`default` with the cross toolchain and Windows SDK; `native`
   without them, which CI uses on Linux) and the formatter (`nix fmt`, `nix fmt -- --check`).
 
@@ -32,7 +34,7 @@ Windows (README, "Building"):
   this platform. CI runs exactly this; run it before pushing.
 - `task build` / `task test` (`PRESET=msvc|cross|native`; the default is `msvc` on Windows,
   `native` elsewhere), `task smoke` (real Archipelago server, x86_64 Linux).
-- `task fmt`: format C/C++ and Nix. Run it before committing.
+- `task fmt`: format C/C++, CMake and Nix. Run it before committing.
 
 A check belongs in a task that `verify` runs, never only in the CI workflow.
 
@@ -60,6 +62,6 @@ names its check and a reason.
 | **Windows builds are reproducible**: the same commit gives the same bytes in any build folder; the host's types stay out of anonymous namespaces ([ARCHITECTURE.md](docs/ARCHITECTURE.md#reproducible-builds)) | adding a type to the host, changing build flags | review |
 | **Never ship the hot-reload host**; nothing may make a release need it | anything about installing or loading the host | review |
 | Every download is pinned with a hash and listed with its license in its library's README. Self-hosted Renovate (`.renovaterc.json5`, `.renovate/`, the `Renovate` workflow) opens update pull requests for them, the actions and `flake.lock`, and nothing merges by itself. A download stays a GitHub `URL` with its version in it, plus `URL_HASH`, so Renovate finds it and `.renovate/refresh-url-hashes.sh` refreshes the hash | adding or changing a dependency | `URL_HASH`; Renovate |
-| Formatting | always | clang-format, alejandra (`task fmt`, `task verify`) |
+| Formatting | always | clang-format, gersemi, alejandra (`task fmt`, `task verify`) |
 | No one developer's setup in the repository: no machine names or local paths | adding files, paths or tooling | review |
 | Commit messages are in the past tense like the history ("Added …"), and say why | committing | review |

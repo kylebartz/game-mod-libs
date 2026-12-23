@@ -1,40 +1,45 @@
-
 # The contract mods build against: headers only, usable on any platform.
 add_library(gml_mod INTERFACE)
 add_library(gml::mod ALIAS gml_mod)
-target_include_directories(gml_mod INTERFACE
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_include_directories(gml_mod INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(gml_mod INTERFACE cxx_std_17)
 
 if(NOT WIN32)
-  return()  # the host and examples are Windows DLLs: use the msvc or cross preset
+  return() # the host and examples are Windows DLLs: use the msvc or cross preset
 endif()
 
 # MinHook, compiled into the host directly (its own CMake build would add install rules).
 include(FetchContent)
-FetchContent_Declare(minhook
+FetchContent_Declare(
+  minhook
   URL https://github.com/TsudaKageyu/minhook/archive/refs/tags/v1.3.4.tar.gz
   URL_HASH SHA256=1aebeae4ca898330c507860acc2fca2eb335fe446a3a2b8444c3bf8b2660a14e
-  SOURCE_SUBDIR no-cmake)
+  SOURCE_SUBDIR no-cmake
+)
 FetchContent_MakeAvailable(minhook)
-add_library(gml_minhook STATIC
+add_library(
+  gml_minhook
+  STATIC
   ${minhook_SOURCE_DIR}/src/buffer.c
   ${minhook_SOURCE_DIR}/src/hook.c
   ${minhook_SOURCE_DIR}/src/trampoline.c
   ${minhook_SOURCE_DIR}/src/hde/hde64.c
-  ${minhook_SOURCE_DIR}/src/hde/hde32.c)
-target_include_directories(gml_minhook PUBLIC ${minhook_SOURCE_DIR}/include)
+  ${minhook_SOURCE_DIR}/src/hde/hde32.c
+)
+target_include_directories(gml_minhook SYSTEM PUBLIC ${minhook_SOURCE_DIR}/include)
+gml_third_party(gml_minhook)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # The host: a DLL any loader can put into a game.
 add_library(gml_hot_reload_host SHARED host/host.cpp)
 add_library(gml::hot-reload-host ALIAS gml_hot_reload_host)
-set_target_properties(gml_hot_reload_host PROPERTIES OUTPUT_NAME hot-reload-host CXX_STANDARD 20)
-target_link_libraries(gml_hot_reload_host PRIVATE gml_mod gml_minhook ws2_32)
-target_compile_definitions(gml_hot_reload_host PRIVATE
-  WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE GML_VERSION="${game-mod-libs_VERSION}")
-target_compile_options(gml_hot_reload_host PRIVATE /W4 /utf-8)
+set_target_properties(gml_hot_reload_host PROPERTIES OUTPUT_NAME hot-reload-host)
+target_link_libraries(gml_hot_reload_host PRIVATE gml_mod gml_minhook ws2_32 gml_options)
+target_compile_definitions(
+  gml_hot_reload_host
+  PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE GML_VERSION="${game-mod-libs_VERSION}"
+)
 
 # gml_install_hot_reload_host(DESTINATION <dir> [NAME <file>] MOD <path> [PORT <n>] [WATCH ON|OFF])
 #   Installs the host as <dir>/<file> (default hot-reload-host.dll; hot-reload-host.asi for
@@ -58,23 +63,28 @@ function(gml_install_hot_reload_host)
     set(watch 0)
   endif()
   set(ini "${CMAKE_CURRENT_BINARY_DIR}/hot-reload-host-${arg_NAME}.ini")
-  file(WRITE "${ini}" "[hot-reload]\r\nmod = ${arg_MOD}\r\nport = ${arg_PORT}\r\nwatch = ${watch}\r\n")
-  install(FILES $<TARGET_FILE:gml::hot-reload-host> DESTINATION "${arg_DESTINATION}" RENAME "${arg_NAME}")
+  file(
+    WRITE "${ini}"
+    "[hot-reload]\r\nmod = ${arg_MOD}\r\nport = ${arg_PORT}\r\nwatch = ${watch}\r\n"
+  )
+  install(
+    FILES $<TARGET_FILE:gml::hot-reload-host>
+    DESTINATION "${arg_DESTINATION}"
+    RENAME "${arg_NAME}"
+  )
   install(FILES $<TARGET_PDB_FILE:gml::hot-reload-host> DESTINATION "${arg_DESTINATION}" OPTIONAL)
   install(FILES "${ini}" DESTINATION "${arg_DESTINATION}" RENAME hot-reload-host.ini)
 endfunction()
 
 if(GML_BUILD_EXAMPLES)
   add_executable(fake-game examples/fake-game/main.cpp)
-  target_compile_options(fake-game PRIVATE /W4)
+  target_link_libraries(fake-game PRIVATE gml_options)
 
   foreach(bonus 1 2)
     set(target sample-mod-${bonus})
     add_library(${target} SHARED examples/sample-mod/mod.cpp)
-    target_link_libraries(${target} PRIVATE gml::mod)
+    target_link_libraries(${target} PRIVATE gml::mod gml_options)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN SAMPLE_BONUS=${bonus})
-    target_compile_options(${target} PRIVATE /W4)
-    set_target_properties(${target} PROPERTIES CXX_STANDARD 20)
   endforeach()
 
   # bin/: the fake game, the host set up to load sample-mod.dll, and both sample builds

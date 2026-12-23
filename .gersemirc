@@ -1,0 +1,5 @@
+# gersemi (CMake formatter, task fmt): 100 columns and 2-space indents, like the C++. definitions:
+# where our own commands are defined, so calls to them are formatted by their arguments.
+definitions: [cmake/options.cmake, hot-reload/CMakeLists.txt]
+line_length: 100
+indent: 2

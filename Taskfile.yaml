@@ -5,8 +5,10 @@ version: "3"
 
 vars:
   # msvc on Windows (from a Visual Studio developer prompt); native elsewhere, where the tests
-  # run (cross for the Windows build: PRESET=cross).
+  # run (cross for the Windows build: PRESET=cross). Each has a -strict variant with the
+  # compiler's and CMake's warnings as errors; native is always strict.
   PRESET: '{{.PRESET | default (eq OS "windows" | ternary "msvc" "native")}}'
+  STRICT: '{{if eq .PRESET "native"}}native{{else}}{{.PRESET}}-strict{{end}}'
 
 tasks:
   default:
@@ -14,7 +16,7 @@ tasks:
     cmd: task --list
 
   build:
-    desc: Configure and build a preset (PRESET=msvc|cross|native), staged under build/<preset>/stage
+    desc: Configure and build a preset (PRESET=msvc|cross|native, or a -strict one), staged under build/<preset>/stage
     cmds:
       - cmake --preset {{.PRESET}}
       - cmake --build --preset {{.PRESET}}
@@ -22,7 +24,7 @@ tasks:
   test:
     desc: Build and run the tests (unit and fake-server; on Windows the hot-reload test too)
     preconditions:
-      - sh: test "{{.PRESET}}" != cross
+      - sh: 'case "{{.PRESET}}" in cross*) exit 1;; esac'
         msg: "The cross build's programs run on Windows: test with PRESET=native here, msvc there"
     cmds:
       - task: build
@@ -38,7 +40,7 @@ tasks:
       - build/native/stage/bin/smoke-test.sh
 
   fmt:
-    desc: Format C/C++ and Nix sources (needs Nix)
+    desc: Format C/C++, CMake and Nix sources (needs Nix)
     cmd: nix fmt
 
   fmt-check:
@@ -46,13 +48,12 @@ tasks:
     cmd: nix fmt -- --check
 
   verify:
-    desc: What CI runs, on this platform - format check, build with warnings as errors, every test that runs here
+    desc: What CI runs, on this platform - format check, the strict build, every test that runs here
     # Task ignores `platforms` on a `task:` call, so the platform-specific steps call it as a command.
     cmds:
       - cmd: '{{.TASK_EXE}} fmt-check'
         platforms: [linux, darwin]
-      # Configured first with warnings as errors; the cache keeps it for the build that follows.
-      - cmake --preset {{.PRESET}} -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - task: test
+        vars: { PRESET: '{{.STRICT}}' }
       - cmd: '{{.TASK_EXE}} smoke'
         platforms: [linux/amd64]

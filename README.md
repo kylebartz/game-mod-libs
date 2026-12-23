@@ -29,18 +29,23 @@ and for cross-compiling from Linux or macOS with clang-cl (`cmake --workflow --p
 the Nix dev shell, which needs the Microsoft Visual Studio license accepted: see `flake.nix`).
 The parts that aren't Windows-specific also build natively, where their tests run
 (`cmake --workflow --preset native`, in the dev shell; `nix develop .#native` is a smaller shell
-for just that). Built from this repository, the examples and test programs are installed to
-`build/<preset>/stage/bin`.
+for just that). `msvc-strict` and `cross-strict` are the same builds with the compiler's and
+CMake's warnings as errors; `native` is always strict. Built from this repository, the examples
+and test programs are installed to `build/<preset>/stage/bin`.
+
+Warnings, the C++ standard and common definitions for this repository's own targets are on one
+target, `gml_options` (`cmake/options.cmake`); dependencies' headers are system headers, so those
+warnings never fire on them.
 
 [Task](https://taskfile.dev) wraps the common commands (`task` lists them; the dev shell has it):
 
 | Task | What |
 |---|---|
-| `task build` | configure and build a preset: `msvc` on Windows, `native` elsewhere, or `PRESET=cross` |
+| `task build` | configure and build a preset: `msvc` on Windows, `native` elsewhere, or `PRESET=<name>` |
 | `task test` | build and run the tests: the Archipelago unit and fake-server tests (CTest), and on Windows hot-reload's `reload-test.ps1` |
 | `task smoke` | the Archipelago client against a real server (x86_64 Linux dev shell) |
-| `task fmt` | format (clang-format for C/C++, alejandra for Nix; `.clang-format` holds the style) |
-| `task verify` | everything that runs on this platform, with warnings as errors: the format check (not on Windows), the build, `test`, and `smoke` (x86_64 Linux) |
+| `task fmt` | format: clang-format for C/C++ (`.clang-format`), gersemi for CMake (`.gersemirc`), alejandra for Nix |
+| `task verify` | everything that runs on this platform: the format check (not on Windows), `test` with the strict preset (`msvc-strict`, `native`), and `smoke` (x86_64 Linux) |
 
 CI (`.github/workflows/ci.yml`) runs `task verify`: on Windows with MSVC, and on Linux in
 `nix develop .#native`. Run it before pushing.

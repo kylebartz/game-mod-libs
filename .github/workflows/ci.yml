@@ -28,7 +28,7 @@ jobs:
       - name: Cache FetchContent downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: build/msvc/_deps
+          path: build/msvc-strict/_deps
           key: fetchcontent-windows-${{ hashFiles('**/CMakeLists.txt') }}
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
