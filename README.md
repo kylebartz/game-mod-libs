@@ -32,12 +32,19 @@ The parts that aren't Windows-specific also build natively, where their tests ru
 for just that). Built from this repository, the examples and test programs are installed to
 `build/<preset>/stage/bin`.
 
-CI (`.github/workflows/ci.yml`) builds with warnings as errors and runs the tests: on Windows with
-the `msvc` preset (the Archipelago unit and fake-server tests, and hot-reload's
-`reload-test.ps1`), and on Linux with the `native` preset in `nix develop .#native` (the same
-tests, and the smoke test against a real Archipelago server).
+[Task](https://taskfile.dev) wraps the common commands (`task` lists them; the dev shell has it):
 
-Format with `nix fmt` (clang-format for C/C++, alejandra for Nix; `.clang-format` holds the style).
+| Task | What |
+|---|---|
+| `task build` | configure and build a preset: `msvc` on Windows, `native` elsewhere, or `PRESET=cross` |
+| `task test` | build and run the tests: the Archipelago unit and fake-server tests (CTest), and on Windows hot-reload's `reload-test.ps1` |
+| `task smoke` | the Archipelago client against a real server (x86_64 Linux dev shell) |
+| `task fmt` | format (clang-format for C/C++, alejandra for Nix; `.clang-format` holds the style) |
+| `task verify` | everything that runs on this platform, with warnings as errors: the format check (not on Windows), the build, `test`, and `smoke` (x86_64 Linux) |
+
+CI (`.github/workflows/ci.yml`) runs `task verify`: on Windows with MSVC, and on Linux in
+`nix develop .#native`. Run it before pushing.
+
 `.clangd` points clangd at the cross build's `compile_commands.json`.
 
 ## License

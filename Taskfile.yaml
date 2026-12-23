@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+# Common commands; `task` lists them. Each is a thin wrapper over the CMake presets, so plain
+# CMake works too. CI runs `task verify` on each platform and nothing else.
+version: "3"
+
+vars:
+  # msvc on Windows (from a Visual Studio developer prompt); native elsewhere, where the tests
+  # run (cross for the Windows build: PRESET=cross).
+  PRESET: '{{.PRESET | default (eq OS "windows" | ternary "msvc" "native")}}'
+
+tasks:
+  default:
+    silent: true
+    cmd: task --list
+
+  build:
+    desc: Configure and build a preset (PRESET=msvc|cross|native), staged under build/<preset>/stage
+    cmds:
+      - cmake --preset {{.PRESET}}
+      - cmake --build --preset {{.PRESET}}
+
+  test:
+    desc: Build and run the tests (unit and fake-server; on Windows the hot-reload test too)
+    preconditions:
+      - sh: test "{{.PRESET}}" != cross
+        msg: "The cross build's programs run on Windows: test with PRESET=native here, msvc there"
+    cmds:
+      - task: build
+      - ctest --preset {{.PRESET}}
+      - cmd: powershell -ExecutionPolicy Bypass -File build/{{.PRESET}}/stage/bin/reload-test.ps1
+        platforms: [windows]
+
+  smoke:
+    desc: Build natively and run the client against a real Archipelago server (x86_64 Linux dev shell)
+    cmds:
+      - task: build
+        vars: { PRESET: native }
+      - build/native/stage/bin/smoke-test.sh
+
+  fmt:
+    desc: Format C/C++ and Nix sources (needs Nix)
+    cmd: nix fmt
+
+  fmt-check:
+    desc: Fail if a source isn't formatted, changing nothing (needs Nix)
+    cmd: nix fmt -- --check
+
+  verify:
+    desc: What CI runs, on this platform - format check, build with warnings as errors, every test that runs here
+    # Task ignores `platforms` on a `task:` call, so the platform-specific steps call it as a command.
+    cmds:
+      - cmd: '{{.TASK_EXE}} fmt-check'
+        platforms: [linux, darwin]
+      # Configured first with warnings as errors; the cache keeps it for the build that follows.
+      - cmake --preset {{.PRESET}} -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+      - task: test
+      - cmd: '{{.TASK_EXE}} smoke'
+        platforms: [linux/amd64]

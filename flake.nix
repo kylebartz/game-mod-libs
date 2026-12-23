@@ -19,7 +19,7 @@
     devShells = forAll (pkgs: let
       # what the native preset and its tests need
       native = with pkgs;
-        [cmake ninja]
+        [cmake ninja go-task] # go-task: `task`, the commands in Taskfile.yaml
         # Archipelago's generator and server (an x86_64 AppImage) for archipelago/tests/smoke-test.sh
         ++ lib.optional (stdenv.hostPlatform.system == "x86_64-linux") archipelago;
     in {
@@ -38,15 +38,25 @@
       native = pkgs.mkShell {packages = native;};
     });
 
-    # `nix fmt`: clang-format (the dev shell's, so versions match) for C/C++, alejandra for Nix
+    # `nix fmt`: clang-format (the dev shell's, so versions match) for C/C++, alejandra for Nix.
+    # `nix fmt -- --check` changes nothing and fails if a file isn't formatted. Files not tracked
+    # yet are included, so a new file is formatted before its first commit.
     formatter = forAll (pkgs:
       pkgs.writeShellApplication {
         name = "fmt";
         runtimeInputs = [pkgs.llvmPackages.clang-unwrapped pkgs.alejandra];
         text = ''
           cd "$(git rev-parse --show-toplevel)"
-          git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format -i
-          git ls-files -z -- '*.nix' | xargs -0 -r alejandra -q
+          files() { git ls-files -z --cached --others --exclude-standard -- "$@"; }
+          if [[ ''${1:-} == --check ]]; then
+            status=0
+            files '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format --dry-run -Werror || status=1
+            files '*.nix' | xargs -0 -r alejandra -q --check || status=1
+            ((status == 0)) || echo "Not formatted: run task fmt" >&2
+            exit "$status"
+          fi
+          files '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format -i
+          files '*.nix' | xargs -0 -r alejandra -q
         '';
       });
   };

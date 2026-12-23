@@ -19,20 +19,20 @@ building the repository.
 - `CMakePresets.json`: `msvc` (Windows), `cross` (clang-cl from Linux/macOS), `native` (the
   portable parts and their tests).
 - `flake.nix`: the dev shells (`default` with the cross toolchain and Windows SDK; `native`
-  without them) and the formatter.
+  without them, which CI uses on Linux) and the formatter (`nix fmt`, `nix fmt -- --check`).
 
 ## Commands
 
-In the Nix dev shell (`nix develop`), or a Visual Studio developer prompt on Windows:
+`Taskfile.yaml`, in the Nix dev shell (`nix develop`) or a Visual Studio developer prompt on
+Windows (README, "Building"):
 
-- `cmake --workflow --preset native`: build natively and run the unit and fake-server tests.
-- `cmake --workflow --preset cross` (or `msvc` on Windows): the Windows build, staged under
-  `build/<preset>/stage`.
-- `build/native/stage/bin/smoke-test.sh`: the client against a real Archipelago server (x86_64
-  Linux dev shell).
-- `nix fmt`: format C/C++ and Nix. Run it before committing.
+- `task verify`: the gate. Format check, build with warnings as errors, every test that runs on
+  this platform. CI runs exactly this; run it before pushing.
+- `task build` / `task test` (`PRESET=msvc|cross|native`; the default is `msvc` on Windows,
+  `native` elsewhere), `task smoke` (real Archipelago server, x86_64 Linux).
+- `task fmt`: format C/C++ and Nix. Run it before committing.
 
-CI (`.github/workflows/ci.yml`) builds with warnings as errors and runs the same tests.
+A check belongs in a task that `verify` runs, never only in the CI workflow.
 
 ## Rules
 
