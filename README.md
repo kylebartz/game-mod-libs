@@ -14,11 +14,15 @@ Pull the repository once, pinned to a commit, and turn off the libraries you don
 ```cmake
 include(FetchContent)
 FetchContent_Declare(game-mod-libs
-  GIT_REPOSITORY https://github.com/kylebartz/game-mod-libs.git
-  GIT_TAG <commit>)
+  URL https://github.com/kylebartz/game-mod-libs/archive/<commit>.tar.gz
+  URL_HASH SHA256=<the archive's SHA-256>)
 set(GML_HOT_RELOAD ON)
 FetchContent_MakeAvailable(game-mod-libs)
 ```
+
+That is how this repository pins its own downloads (AGENTS.md says why): the archive of a commit
+and its hash (`curl -fsSL <url> | sha256sum`). Renovate can move the commit (the `git-refs`
+datasource), and `.renovate/refresh-url-hashes.sh`, which works for any changed `URL`, the hash.
 
 Each library's README lists the targets it provides.
 
