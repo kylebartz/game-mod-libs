@@ -159,13 +159,11 @@ struct Game {
     run_until([] { return false; }, d);
   }
   template <typename E>
-  [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] size_t
-  count() const {
+  [[nodiscard]] size_t count() const {
     return count_of<E>(events);
   }
   template <typename E>
-  [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] const E*
-  last() const {
+  [[nodiscard]] const E* last() const {
     for (const auto& event : std::ranges::reverse_view(events)) {
       if (auto* e = std::get_if<E>(&event)) return e;
     }
