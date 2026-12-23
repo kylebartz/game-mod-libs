@@ -9,8 +9,9 @@ One convention for both libraries:
 
 - **A fallible function says so in its result**: `std::optional` when the only failure is
   "absent or unreadable" (`SaveBinding::decode`, `lookup`), an enum when the caller acts on which
-  outcome it was (`CheckResult`), `bool` when it doesn't. The result type for richer errors
-  (`std::expected` or our own) is decided with the C++ standard in #8; until then, these three.
+  outcome it was (`CheckResult`), `bool` when it doesn't. Richer errors are `std::expected<T,
+  std::string>` where the code is C++23 (the host: `create_hook`). The public headers stay usable
+  at C++20 (#8), so they keep these three until a standard bump.
 - **`[[nodiscard]]`** on every new fallible function, so a dropped result is a compile warning (an
   error in `task verify`). Existing functions get it as clang-tidy debt (`.clang-tidy`, "Debt").
 - **No exception crosses a public interface or the C ABI.** A consumer's game can't handle one,
