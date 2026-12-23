@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <deque>
+#include <format>
 #include <map>
 #include <optional>
 #include <random>
@@ -41,13 +41,11 @@ SaveBinding SaveBinding::create() {
 // Words, except the name, which is the rest of the line. Seeds are digits in practice; any
 // seed is %XX-escaped anyway, and "-" stands for none.
 std::string SaveBinding::encode() const {
-  char fp[17];
-  std::snprintf(fp, sizeof fp, "%016llx", static_cast<unsigned long long>(fingerprint));
-
   std::string out = "archipelago-save 1 id " + text::encode(save_id.empty() ? "-" : save_id) +
-                    " applied " + std::to_string(applied_count) + " fp " + fp + " slot " +
-                    std::to_string(slot) + " seed " + (seed.empty() ? "-" : text::encode(seed)) +
-                    " held " + std::to_string(held.size());
+                    " applied " + std::to_string(applied_count) + " fp " +
+                    std::format("{:016x}", fingerprint) + " slot " + std::to_string(slot) +
+                    " seed " + (seed.empty() ? "-" : text::encode(seed)) + " held " +
+                    std::to_string(held.size());
 
   for (const auto& h : held) {
     out += " " + std::to_string(h.index) + (h.kind == HoldKind::Temporary ? ":t:" : ":u:") +

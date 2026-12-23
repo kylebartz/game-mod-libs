@@ -72,14 +72,13 @@ Checks: >-
 # - readability-identifier-length: short names in small scopes (i, n, c) read fine; naming is
 #   judged at the call site (docs/standards/naming.md).
 #
-# Debt, with the findings counted (last 2026-12-22) and the change that fixes them:
-# - cppcoreguidelines-pro-type-vararg (7: items.cpp 1, session.cpp 2, mod.hpp 4): items.cpp's
-#   fingerprint, std::format with the C++ standard (#8); session.cpp's are apclientpp's printf
-#   redirect and mod.hpp's its printf style, kept while mods use it (GML_MOD_FORMAT is the
-#   other). Off for good in the tests and hot-reload/examples, which print.
-# - cppcoreguidelines-avoid-c-arrays, modernize-avoid-c-arrays (2), and
-#   cppcoreguidelines-pro-bounds-array-to-pointer-decay (4): the char buffers that snprintf and
-#   vsnprintf format into (items.cpp, session.cpp), with the vararg calls above.
+# Debt, with the findings counted (last 2026-12-23) and the change that fixes them:
+# - cppcoreguidelines-pro-type-vararg (6: session.cpp 2, mod.hpp 4): session.cpp's are
+#   apclientpp's printf redirect and mod.hpp's its printf style, kept while mods use it
+#   (GML_MOD_FORMAT is the other). Off for good in the tests and hot-reload/examples, which print.
+# - cppcoreguidelines-avoid-c-arrays, modernize-avoid-c-arrays (1), and
+#   cppcoreguidelines-pro-bounds-array-to-pointer-decay (2): the char buffer that session.cpp's
+#   redirect formats into with vsnprintf, with the vararg calls above.
 # - modernize-use-nodiscard (53, the public headers): a consumer that drops a result would get a
 #   new warning, so it comes with the next incompatible change to the public headers (a
 #   project(VERSION) bump); new functions get it in review (docs/standards/errors.md).
