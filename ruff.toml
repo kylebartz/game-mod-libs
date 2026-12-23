@@ -1,0 +1,3 @@
+# Python in tools/ (`nix fmt` formats it). Same width as the C++ (.clang-format).
+line-length = 100
+target-version = "py311"

@@ -28,7 +28,9 @@ building the repository.
   Linux; `native` without them, for `task build` and `task test`) and the formatter (`nix fmt`,
   `nix fmt -- --check`).
 - `.clang-tidy` (and nested ones where a directory differs, each with its reason): the static
-  analysis, with the disabled checks and the debt. `tools/check-markers.sh`: the marker check.
+  analysis, with the disabled checks and the debt. `tools/check_markers.py`: the marker check,
+  shared with code-vein-ap (this repository keeps the copy), with this repository's rules in
+  `tools/markers.toml`.
 
 ## Commands
 

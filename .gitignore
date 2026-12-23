@@ -1,2 +1,3 @@
 /build/
 /.direnv/
+__pycache__/

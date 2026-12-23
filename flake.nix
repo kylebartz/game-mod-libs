@@ -21,6 +21,7 @@
       native = with pkgs;
         [cmake ninja go-task] # go-task: `task`, the commands in Taskfile.yaml
         ++ [gcovr] # the native tests' coverage (task coverage)
+        ++ [python3] # tools/: the marker check (task markers)
         # Archipelago's generator and server (an x86_64 AppImage) for archipelago/tests/smoke-test.sh
         ++ lib.optional (stdenv.hostPlatform.system == "x86_64-linux") archipelago;
     in {
@@ -41,13 +42,13 @@
     });
 
     # `nix fmt`: clang-format (the dev shell's, so versions match) for C/C++, gersemi for CMake
-    # (`.gersemirc`), alejandra for Nix.
+    # (`.gersemirc`), alejandra for Nix, ruff for Python (`ruff.toml`).
     # `nix fmt -- --check` changes nothing and fails if a file isn't formatted. Files not tracked
     # yet are included, so a new file is formatted before its first commit.
     formatter = forAll (pkgs:
       pkgs.writeShellApplication {
         name = "fmt";
-        runtimeInputs = [pkgs.llvmPackages.clang-unwrapped pkgs.gersemi pkgs.alejandra];
+        runtimeInputs = [pkgs.llvmPackages.clang-unwrapped pkgs.gersemi pkgs.alejandra pkgs.ruff];
         text = ''
           cd "$(git rev-parse --show-toplevel)"
           files() { git ls-files -z --cached --others --exclude-standard -- "$@"; }
@@ -56,12 +57,14 @@
             files '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format --dry-run -Werror || status=1
             files 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake' | xargs -0 -r gersemi --check -q || status=1
             files '*.nix' | xargs -0 -r alejandra -q --check || status=1
+            files '*.py' | xargs -0 -r ruff format -q --check || status=1
             ((status == 0)) || echo "Not formatted: run task fmt" >&2
             exit "$status"
           fi
           files '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 -r clang-format -i
           files 'CMakeLists.txt' '*/CMakeLists.txt' '*.cmake' | xargs -0 -r gersemi -i -q
           files '*.nix' | xargs -0 -r alejandra -q
+          files '*.py' | xargs -0 -r ruff format -q
         '';
       });
   };

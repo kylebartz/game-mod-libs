@@ -1,0 +1,22 @@
+# This repository's configuration for the marker check (tools/check_markers.py, task markers).
+# Another repository that runs the check from here keeps its own file with these keys.
+
+# The C and C++ sources to read: every file under these folders with one of these suffixes,
+# except those whose path (from the root) starts with an entry of exclude.
+[sources]
+folders = ["hot-reload", "archipelago"]
+suffixes = [".c", ".h", ".cpp", ".hpp"]
+exclude = []
+
+# A std-exception names a page of this folder (README.md excluded); with check-names, a
+# clang-tidy check's name (bugprone-..., readability-...) as well.
+[std-exception]
+pages = "docs/standards"
+check-names = false
+
+# A NOLINT whose checks match `checks` (a regular expression, searched in each check) is allowed
+# only under the folders in `allowed`; elsewhere the check reports `message`. One table per rule.
+[[nolint-rule]]
+checks = "pro-type-reinterpret-cast|no-int-to-ptr|pro-bounds-pointer-arithmetic|pro-type-union-access"
+allowed = ["hot-reload/"]
+message = 'a cast between an address and a pointer, or a raw union or pointer read: only in hot-reload/ (the host, the C ABI and their tests); the Archipelago client is portable C++ and needs none (AGENTS.md, "Layout")'
