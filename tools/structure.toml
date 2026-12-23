@@ -1,0 +1,46 @@
+# This repository's configuration for the generator and structure check (tools/structure.py,
+# task generate and task structure). Another repository that runs them from here keeps its own
+# file with these keys. Paths are from the root.
+
+# The check registry, and the Taskfile whose tasks its `verify` commands name.
+registry = "checks.yaml"
+taskfile = "Taskfile.yaml"
+
+# What every CLAUDE.md holds: the agent guide is AGENTS.md, and CLAUDE.md only points at it.
+shim = "@AGENTS.md\n"
+
+# The pages of the standards (every .md but README.md): each has `rule` and `read-when` in its
+# frontmatter and these sections.
+[pages]
+folder = "docs/standards"
+sections = ["Why", "Boundary test"]
+
+# Where the two generated tables go, between their markers, and the command that writes them.
+# Above max-rows rows, the rules table gives a warning.
+[tables]
+rules = "AGENTS.md"
+checks = "docs/standards/README.md"
+command = "task generate"
+max-rows = 30
+
+# The files whose citations must resolve: a backticked path (`docs/REVIEW.md`, or a file name
+# with its extension, from the file's folder or the root) and a relative link. Citations that
+# start with a `skip` entry are what a run creates, not what the repository holds.
+[citations]
+folders = [".agents"]
+skip = ["build/"]
+
+# What a folder must not name. The review prompt, schema and skill serve any agent and any CI,
+# here and in the repositories that copy them (docs/REVIEW.md).
+[[forbidden]]
+folders = [".agents"]
+pattern = '\b(Claude|Codex|Copilot|Gemini|Cursor|Aider|ChatGPT|OpenAI|Anthropic|GitHub Actions|GitLab|CircleCI|Jenkins|Travis|Buildkite|Azure Pipelines)\b|\.github/workflows'
+message = "names an agent tool or a CI service: the review machinery serves any (docs/REVIEW.md)"
+
+# Exceptions and debt that wait on an issue of this repository: the marker check's "until #N"
+# markers (with its configuration), and the issues (#N) named in the debt list of each file here
+# (the comment lines from one starting "# Debt" to the first line that isn't a comment).
+[until]
+repository = "kylebartz/game-mod-libs"
+markers = "tools/markers.toml"
+debt = [".clang-tidy"]

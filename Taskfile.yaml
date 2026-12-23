@@ -76,11 +76,22 @@ tasks:
     desc: Check that every NOLINT and std-exception marker names its check or page and gives a reason (tools/markers.toml), and test the check
     cmds:
       - '{{.PYTHON}} tools/check_markers.py . tools/markers.toml'
-      - '{{.PYTHON}} -m unittest discover -s tools -t tools'
+      - '{{.PYTHON}} -m unittest discover -s tools -t tools -p test_check_markers.py'
+
+  generate:
+    desc: Write the rules table in AGENTS.md and the checks table in docs/standards/README.md from the pages and checks.yaml
+    cmds:
+      - '{{.PYTHON}} tools/structure.py generate . tools/structure.toml'
+
+  structure:
+    desc: Check the generated tables, the CLAUDE.md shims, the pages, checks.yaml, the citations in .agents and the exceptions that wait on an issue (tools/structure.toml), and test the check
+    cmds:
+      - '{{.PYTHON}} tools/structure.py check . tools/structure.toml'
+      - '{{.PYTHON}} -m unittest discover -s tools -t tools -p test_structure.py'
 
 
   verify:
-    desc: What CI runs, on this platform - format check, clang-tidy, markers, the strict build, every test that runs here
+    desc: What CI runs, on this platform - format check, clang-tidy, markers, structure, the strict build, every test that runs here
     # Task ignores `platforms` on a `task:` call, so the platform-specific steps call it as a command.
     cmds:
       - cmd: '{{.TASK_EXE}} fmt-check'
@@ -88,6 +99,8 @@ tasks:
       - cmd: '{{.TASK_EXE}} lint'
         platforms: [linux, darwin]
       - cmd: '{{.TASK_EXE}} markers'
+        platforms: [linux, darwin]
+      - cmd: '{{.TASK_EXE}} structure'
         platforms: [linux, darwin]
       - task: test
         vars: { PRESET: '{{.STRICT}}' }

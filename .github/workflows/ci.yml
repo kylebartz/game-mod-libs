@@ -1,9 +1,9 @@
 # Runs `task verify` on each platform, and nothing else: on Windows with MSVC (the build with
 # warnings as errors, the unit and fake-server tests, the hot-reload test, the tests again under
-# AddressSanitizer), on Linux in the Nix dev shell (the format check, clang-tidy on the cross
-# build, the marker check, the native build and its tests under ASan and UBSan, then under TSan,
-# and the smoke test against a real Archipelago server from nixpkgs). Actions are
-# pinned to a commit, with the release in a comment.
+# AddressSanitizer), on Linux in the Nix dev shell (the format check, clang-tidy on the cross build,
+# the marker and structure checks, the native build and its tests under ASan and UBSan, then under
+# TSan, and the smoke test against a real Archipelago server from nixpkgs). Actions are pinned to a
+# commit, with the release in a comment.
 name: CI
 
 on:
@@ -63,6 +63,10 @@ jobs:
       - name: Dev shell
         run: nix develop -c true
       - name: Verify
+        # The structure check asks GitHub whether the issues an exception or debt entry waits on
+        # are closed; the job's token keeps those calls under the API's rate limit.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: nix develop -c task verify
       - name: Save the Nix store
         if: always() && steps.nix-cache.outputs.hit-primary-key != 'true'

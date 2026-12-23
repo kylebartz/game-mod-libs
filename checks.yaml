@@ -1,0 +1,151 @@
+# The checks this repository runs: one entry per check or family of checks. The configuration each
+# names stays where its tool reads it; this is the inventory, changed in the same commit as the
+# configuration it describes. `task generate` writes the rules table in AGENTS.md and the checks
+# table in docs/standards/README.md from it and from the pages' frontmatter; `task structure`
+# fails when they are stale or when an entry doesn't resolve (tools/structure.py).
+#
+# Each entry:
+#   name            what the tables call it
+#   rule            the rule it holds, in one line
+#   verify          the command that runs it (`task <name> ...` names a task in Taskfile.yaml)
+#   implementation  its configuration or script: paths from the root, each one existing
+#   pages           (optional) the pages of docs/standards whose rule it holds in part: it is
+#                   listed in their row of the rules table
+#   review          (optional) the document review applies for the part no check holds
+#   read-when       (optional) when a writer must know it: it gets its own row in the rules table
+#
+# The format is a small part of YAML (tools/structure.py says which): one `key: value` per line,
+# a value continued on lines indented further, and lists as `[a, b]`.
+
+- name: Formatting
+  rule: C and C++ in Google style with 2-space indents and 100 columns, includes sorted and grouped
+    (windows.h first); CMake, Nix and Python formatted the same way
+  verify: task fmt-check
+  implementation: [.clang-format, .gersemirc, ruff.toml, flake.nix]
+  read-when: Always; run `task fmt` before committing.
+
+- name: Compiler warnings
+  rule: MSVC /W4 /permissive- and its extra level-4 list; clang and gcc -Wall -Wextra with -Wshadow,
+    -Wconversion, -Wold-style-cast, -Wformat=2 and the rest; on our targets only, as errors in the
+    strict presets; dependencies' headers are SYSTEM
+  verify: task verify
+  implementation: [cmake/options.cmake]
+  pages: [errors]
+
+- name: CMake warnings
+  rule: CMake's developer warnings are errors in the strict presets, and uninitialised variables are
+    reported
+  verify: task verify
+  implementation: [CMakePresets.json]
+
+- name: clang-tidy
+  rule: static analysis, with every disabled check's reason and the debt counted
+  verify: task lint
+  implementation: [.clang-tidy, archipelago/tests/.clang-tidy, hot-reload/tests/.clang-tidy,
+    hot-reload/host/.clang-tidy, hot-reload/examples/.clang-tidy]
+
+- name: clang-tidy's naming
+  rule: identifiers' case, by kind (readability-identifier-naming)
+  verify: task lint
+  implementation: [.clang-tidy]
+  pages: [naming]
+
+- name: clang-tidy's cognitive complexity
+  rule: no function more complex than today's worst; the limit is lowered, never raised
+  verify: task lint
+  implementation: [.clang-tidy]
+  pages: [readability]
+
+- name: clang-tidy's banned functions
+  rule: no console output, sleeps, thread creation other than an owned std::thread, or detach, each
+    with its replacement in the message (bugprone-unsafe-functions)
+  verify: task lint
+  implementation: [.clang-tidy, archipelago/tests/.clang-tidy, hot-reload/tests/.clang-tidy,
+    hot-reload/examples/.clang-tidy]
+  pages: [threads, testing, errors]
+
+- name: clang-tidy's exception escape
+  rule: nothing escapes an entry function (bugprone-exception-escape)
+  verify: task lint
+  implementation: [.clang-tidy]
+  pages: [entry-points]
+
+- name: Exception markers
+  rule: every NOLINT and std-exception names its check or page and gives a reason; address casts
+    only in hot-reload/
+  verify: task markers
+  implementation: [tools/check_markers.py, tools/markers.toml]
+
+- name: Structure
+  rule: the generated tables are current, every CLAUDE.md is the shim, every page has its
+    frontmatter, every entry here and every citation in .agents resolves, the review prompt names no
+    agent tool or CI service, and no exception or debt waits on a closed issue
+  verify: task structure
+  implementation: [tools/structure.py, tools/structure.toml, checks.yaml]
+
+- name: The tests
+  rule: every test tier that runs on this platform, built strict
+  verify: task verify
+  implementation: [archipelago/tests, hot-reload/tests]
+  pages: [testing]
+
+- name: Sanitizers
+  rule: the tests again under AddressSanitizer and UndefinedBehaviorSanitizer (native),
+    ThreadSanitizer (native-tsan) and MSVC's AddressSanitizer (msvc-asan)
+  verify: task test
+  implementation: [CMakePresets.json, cmake/options.cmake]
+  pages: [testing, threads]
+
+- name: The fake-server tests
+  rule: the session against a scripted server, including its threads and reconnects
+  verify: task test
+  implementation: [archipelago/tests/fake_server.cpp, archipelago/tests/fake_server_test.cpp]
+  pages: [threads]
+
+- name: The reload test
+  rule: the fake game and sample mod, reloaded end to end through the host
+  verify: task test
+  implementation: [hot-reload/tests/reload-test.ps1]
+  pages: [entry-points]
+
+- name: The mod's ABI check
+  rule: The hot-reload contract is an ABI; an incompatible change to mod.h bumps
+    GML_MOD_ABI_VERSION, marks new members `Since ABI <n>` and says so in the commit; GML_MOD
+    refuses a host of another ABI
+  verify: task test
+  implementation: [hot-reload/include/gml/mod.h, hot-reload/tests/reload-test.ps1]
+  review: hot-reload/AGENTS.md
+  read-when: Changing mod.h or mod.hpp.
+
+- name: The client's tests
+  rule: archipelago/SPEC.md binds the client; a behaviour change updates it in the same commit, with
+    the unit, fake-server or smoke test that shows it
+  verify: task test
+  implementation: [archipelago/SPEC.md, archipelago/tests]
+  review: archipelago/AGENTS.md
+  read-when: Changing archipelago/.
+
+- name: The smoke test
+  rule: the client against a real Archipelago server (x86_64 Linux)
+  verify: task smoke
+  implementation: [archipelago/tests/smoke.cpp, archipelago/tests/smoke-test.sh]
+
+- name: Reproducible host
+  rule: Windows builds are reproducible; the hot-reload host DLL holds no name from an anonymous
+    namespace, so it is the same in any build folder
+  verify: task build
+  implementation: [cmake/check-reproducible.cmake, hot-reload/CMakeLists.txt]
+  review: docs/ARCHITECTURE.md#reproducible-builds
+  read-when: Adding a type to the host, or changing build flags.
+
+- name: Pinned downloads
+  rule: every dependency is fetched with its SHA-256, and Renovate opens its updates
+  verify: task build
+  implementation: [archipelago/CMakeLists.txt, hot-reload/CMakeLists.txt, .renovaterc.json5,
+    .renovate/refresh-url-hashes.sh]
+  pages: [changes]
+
+- name: task verify
+  rule: everything here, the same locally and in CI
+  verify: task verify
+  implementation: [Taskfile.yaml, .github/workflows/ci.yml]

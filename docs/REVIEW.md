@@ -4,7 +4,9 @@ How a change is reviewed against this repository's standards. This page is the p
 standard: the rules are in [docs/standards/](standards/README.md) and the checks that hold the
 rest are listed in [AGENTS.md](../AGENTS.md#rules). The run-review skill
 (`.agents/skills/run-review/SKILL.md`) runs this procedure with the reviewer instructions in
-`.agents/review/standards/prompt.md`; a person reviewing by hand follows the same steps.
+`.agents/review/standards/prompt.md`; a person reviewing by hand follows the same steps. The
+prompt, its schema and the skill name no agent tool or CI service, so any can run them, here and
+in the repositories that copy them (`task structure` checks it).
 
 ## What review is for
 

@@ -41,7 +41,7 @@ what to look for: the review is only as independent as its inputs.
 
 ## 4. The findings
 
-- Check the reply is one JSON object that matches `output.schema.json` (the required fields, a
+- Check the reply is one JSON object that matches `.agents/review/standards/output.schema.json` (the required fields, a
   disposition from the list). If it doesn't, ask the reviewer once to correct the shape only.
 - Write it to `build/review/standards.json` (create `build/review/`; `build/` is not tracked),
   replacing an earlier review.
