@@ -45,7 +45,13 @@ markers and the tests; review doesn't repeat a check, and doesn't argue with one
    fixture the diff touches is read in full, since a defect often sits next to the lines that
    changed (the join the new thread lacks, the caller that still throws).
 5. Apply each page's boundary test to what it covers in the change.
-6. Write the findings. Then check each against the diff once more, and drop any that the code or
+6. Treat every stated reason as a claim to check against the code, not as an answer:
+   - **the why's claims**: a change that says it achieves something ("every caller now gets the
+     error", "the cache is written once") achieves it everywhere it touches, or says where it
+     doesn't;
+   - **each marker's reason**: a `NOLINT` or `std-exception` whose reason doesn't describe what the
+     code does is a defect, however reasonable it sounds.
+7. Write the findings. Then check each against the diff once more, and drop any that the code or
    the why already answers.
 
 ## Findings

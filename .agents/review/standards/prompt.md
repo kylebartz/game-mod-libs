@@ -27,6 +27,8 @@ Hold to these, which are where reviews go wrong:
 - Consider every page on every change, whatever its `read-when` says.
 - Read the whole of a construct the diff touches (the function, the thread, the hook, the test
   fixture), not only the changed lines.
+- A stated reason is a claim, not an answer: check what the why says the change achieves, and
+  what each marker's reason says, against the code (`docs/REVIEW.md`, step 6).
 - Every finding cites a page or a check by its path. If you can't name one, it is not a finding.
 - Check every finding against the code once more before you report it, and drop it if the diff
   or the why answers it. A short list of real findings is worth more than a long one with doubts.
