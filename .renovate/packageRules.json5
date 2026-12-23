@@ -26,5 +26,15 @@
       matchPackageNames: ["Mbed-TLS/mbedtls"],
       allowedVersions: "<4.0.0",
     },
+    {
+      description: [
+        "safetyhook's archive carries Zydis (Zydis.c, Zydis.h): no download of its own, so its",
+        "version in hot-reload/README.md moves with safetyhook and is set by hand.",
+      ],
+      matchPackageNames: ["cursey/safetyhook"],
+      prBodyNotes: [
+        "This archive also carries Zydis: set the Zydis row of `hot-reload/README.md` to the version in the new `Zydis.h` (`ZYDIS_VERSION`), and check its license.",
+      ],
+    },
   ],
 }
