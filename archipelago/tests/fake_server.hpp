@@ -5,17 +5,23 @@
 // room, intercepts commands with a hook, sends whatever it likes, and drops connections.
 //
 // Threads: IXWebSocket runs each connection on its own thread; the room, the hook and the log of
-// commands are guarded by one recursive lock, so a hook may call back into the server.
+// commands are guarded by one recursive lock, so a hook may call back into the server. Sends and
+// closes are queued, in order, for the server's own thread, which makes them outside that lock:
+// IXWebSocket holds its locks while it calls the server, and takes them again to send, so sending
+// under the server's lock could deadlock.
 #pragma once
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gml/archipelago/items.hpp>
@@ -68,7 +74,8 @@ class Conn {
 
  private:
   friend class Server;
-  ix::WebSocket* ws_ = nullptr;
+  Server* server_ = nullptr;
+  std::shared_ptr<ix::WebSocket> ws_;  // null once closed
 };
 
 class Server {
@@ -99,7 +106,7 @@ class Server {
   // ReceivedItems, as MultiServer does.
   void give(std::vector<Item> items);
   void drop();   // closes every open connection; the server keeps listening
-  void stop();   // closes everything and stops listening (connections fail)
+  void stop();   // sends what is queued, then closes everything and stops listening
   void start();  // listens again, on the same port
 
   // Every command clients sent, in order, with "conn" (its connection's number) added.
@@ -115,6 +122,17 @@ class Server {
   static json item_json(const Item& item);
 
  private:
+  friend class Conn;
+
+  struct Outgoing {
+    std::shared_ptr<ix::WebSocket> ws;
+    std::string text;
+    bool close = false;
+  };
+  void post(Outgoing out);
+  void send_posted();  // the sender thread
+  void wait_until_sent();
+
   void on_open(Conn& c) const;
   void on_text(Conn& c, const std::string& text);
   bool listen();
@@ -127,6 +145,13 @@ class Server {
   std::map<ix::WebSocket*, std::shared_ptr<Conn>> open_;
   int port_ = 0;
   std::unique_ptr<ix::WebSocketServer> server_;
+
+  std::mutex out_m_;  // never held while sending, nor while taking m_
+  std::condition_variable out_cv_;
+  std::deque<Outgoing> out_;
+  bool sending_ = false;
+  bool quitting_ = false;
+  std::thread sender_;  // last: started once the rest is ready
 };
 
 // Waits until `pred` holds, polling every millisecond. False on timeout.

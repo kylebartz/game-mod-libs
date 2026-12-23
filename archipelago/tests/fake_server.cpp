@@ -3,6 +3,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -14,6 +17,7 @@
 
 #include <ixwebsocket/IXConnectionState.h>
 #include <ixwebsocket/IXNetSystem.h>
+#include <ixwebsocket/IXWebSocket.h>
 #include <ixwebsocket/IXWebSocketMessage.h>
 #include <ixwebsocket/IXWebSocketMessageType.h>
 #include <ixwebsocket/IXWebSocketServer.h>
@@ -22,45 +26,100 @@ namespace fake {
 
 void Conn::send(const json& commands) { send_text(commands.dump()); }
 void Conn::send_text(const std::string& text) {
-  if (ws_ != nullptr) ws_->sendText(text);
+  if (ws_) server_->post({.ws = ws_, .text = text});
 }
 void Conn::close() {
-  if (ws_ != nullptr) ws_->close();
+  if (ws_) server_->post({.ws = ws_, .text = {}, .close = true});
 }
 
 Server::Server(Room room) : room_(std::move(room)) {
   ix::initNetSystem();
   if (!listen()) throw std::runtime_error("fake server: can't listen on 127.0.0.1");
+  sender_ = std::thread([this] {
+    try {
+      send_posted();
+    } catch (const std::exception& e) {  // a lock that fails to unlock: the test can't go on
+      std::fprintf(stderr, "fake server: %s\n", e.what());
+      std::abort();
+    }
+  });
 }
 
 Server::~Server() {
   stop();
+
+  {
+    std::scoped_lock const lock(out_m_);
+    quitting_ = true;
+  }
+  out_cv_.notify_all();
+  sender_.join();
+
   ix::uninitNetSystem();
+}
+
+void Server::post(Outgoing out) {
+  {
+    std::scoped_lock const lock(out_m_);
+    out_.push_back(std::move(out));
+  }
+  out_cv_.notify_all();
+}
+
+void Server::send_posted() {
+  std::unique_lock lock(out_m_);
+  for (;;) {
+    out_cv_.wait(lock, [this] { return quitting_ || !out_.empty(); });
+    if (out_.empty()) return;
+    auto out = std::move(out_.front());
+    out_.pop_front();
+    sending_ = true;
+    lock.unlock();
+
+    if (out.close) {
+      out.ws->close();
+    } else {
+      out.ws->sendText(out.text);
+    }
+    out.ws.reset();
+
+    lock.lock();
+    sending_ = false;
+    out_cv_.notify_all();
+  }
+}
+
+void Server::wait_until_sent() {
+  std::unique_lock lock(out_m_);
+  out_cv_.wait(lock, [this] { return out_.empty() && !sending_; });
 }
 
 bool Server::listen() {
   server_ = std::make_unique<ix::WebSocketServer>(port_, "127.0.0.1");
   server_->disablePerMessageDeflate();  // keeps frames simple; the client copes either way
 
-  server_->setOnClientMessageCallback([this](const std::shared_ptr<ix::ConnectionState>&,
-                                             ix::WebSocket& ws,
-                                             const ix::WebSocketMessagePtr& msg) {
-    std::scoped_lock const lock(m_);
-    if (msg->type == ix::WebSocketMessageType::Open) {
-      auto c = std::make_shared<Conn>();
-      c->ws_ = &ws;
-      c->id = ++connections_;
-      open_[&ws] = c;
-      on_open(*c);
-    } else if (msg->type == ix::WebSocketMessageType::Message) {
-      if (auto it = open_.find(&ws); it != open_.end()) on_text(*it->second, msg->str);
-    } else if (msg->type == ix::WebSocketMessageType::Close) {
-      if (auto it = open_.find(&ws); it != open_.end()) {
-        it->second->ws_ = nullptr;
-        open_.erase(it);
-      }
-    }
-  });
+  server_->setOnClientMessageCallback(
+      [this, ix_server = server_.get()](const std::shared_ptr<ix::ConnectionState>&,
+                                        ix::WebSocket& ws, const ix::WebSocketMessagePtr& msg) {
+        std::scoped_lock const lock(m_);
+        if (msg->type == ix::WebSocketMessageType::Open) {
+          auto c = std::make_shared<Conn>();
+          c->server_ = this;
+          for (const auto& client : ix_server->getClients()) {
+            if (client.get() == &ws) c->ws_ = client;  // kept alive while a send is queued
+          }
+          c->id = ++connections_;
+          open_[&ws] = c;
+          on_open(*c);
+        } else if (msg->type == ix::WebSocketMessageType::Message) {
+          if (auto it = open_.find(&ws); it != open_.end()) on_text(*it->second, msg->str);
+        } else if (msg->type == ix::WebSocketMessageType::Close) {
+          if (auto it = open_.find(&ws); it != open_.end()) {
+            it->second->ws_.reset();
+            open_.erase(it);
+          }
+        }
+      });
 
   auto [ok, error] = server_->listen();
   if (!ok) return false;
@@ -101,6 +160,8 @@ void Server::drop() {
 }
 
 void Server::stop() {
+  wait_until_sent();  // what a test sent before stopping still reaches the client
+
   std::unique_ptr<ix::WebSocketServer> s;
   {
     std::scoped_lock const lock(m_);
@@ -109,7 +170,7 @@ void Server::stop() {
   if (s) s->stop();  // joins the connection threads, which take the lock
 
   std::scoped_lock const lock(m_);
-  for (auto& [ws, c] : open_) c->ws_ = nullptr;
+  for (auto& [ws, c] : open_) c->ws_.reset();
   open_.clear();
 }
 
