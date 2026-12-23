@@ -104,6 +104,7 @@ struct Game {
   enum class Bind { Confirm, Decline, Ignore };
 
   explicit Game(const fs::path& dir) : client(config(dir)) {}
+  explicit Game(const ap::Config& c) : client(c) {}
   static ap::Config config(const fs::path& dir) {
     ap::Config c;
     c.game = "Test Game";
@@ -996,52 +997,65 @@ TEST_CASE("fake_malformed_and_unexpected_packets") {
   CHECK(g.run_until([&] { return g.connected(); }));
   g.run_for(200ms);
 
+  // Reported: apclientpp reports it ("onmessage() error") and drops the rest of the packet.
+  // Dropped: the session drops the message before apclientpp reads it, which it can't do safely.
+  enum class Outcome : std::uint8_t { Read, Reported, Dropped };
   struct Case {
     std::string text;
-    // 1: apclientpp reports it ("onmessage() error") and drops the rest of the packet; 0: it
-    // doesn't; -1: either (it depends on the platform's library), as long as nothing breaks
-    int error;
+    Outcome outcome;
   };
   std::vector<Case> const cases = {
-      {.text = "this is not json", .error = 1},
-      {.text = R"({"cmd":"PrintJSON"})", .error = 1},  // an object, not a list of commands
-      {.text = "[]", .error = 0},
-      {.text = "[1, 2, 3]", .error = 1},
-      {.text = R"([{"cmd":"NoSuchCommand","x":1}])", .error = 0},
-      {.text = R"([{"nocmd":1}])", .error = 1},
-      {.text = R"([{"cmd":42}])", .error = 1},
-      {.text = R"([{"cmd":"ReceivedItems"}])", .error = 1},
-      {.text = R"([{"cmd":"ReceivedItems","index":"3","items":[]}])", .error = 1},
+      {.text = "this is not json", .outcome = Outcome::Reported},
+      {.text = R"({"cmd":"PrintJSON"})",
+       .outcome = Outcome::Reported},  // an object, not a list of commands
+      {.text = "[]", .outcome = Outcome::Read},
+      {.text = "[1, 2, 3]", .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"NoSuchCommand","x":1}])", .outcome = Outcome::Read},
+      {.text = R"([{"nocmd":1}])", .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":42}])", .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"ReceivedItems"}])", .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"ReceivedItems","index":"3","items":[]}])", .outcome = Outcome::Reported},
       {.text =
            R"([{"cmd":"ReceivedItems","index":3,"items":[{"item":"x","location":1,"player":2}]}])",
-       .error = 1},
+       .outcome = Outcome::Reported},
       {.text = R"([{"cmd":"ReceivedItems","index":3,"items":[{"location":1,"player":2}]}])",
-       .error = 1},
-      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":{"a":1}}])", .error = 1},
-      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":[]}])", .error = 0},
+       .outcome = Outcome::Dropped},
+      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":{"a":{"item":1,"player":2}}}])",
+       .outcome = Outcome::Dropped},
+      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":{"a":1}}])",
+       .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":[]}])", .outcome = Outcome::Read},
       {.text =
            R"([{"cmd":"ReceivedItems","index":-5,"items":[{"item":1,"location":1,"player":2}]}])",
-       .error = 0},
-      {.text = R"([{"cmd":"LocationInfo","locations":5}])", .error = 1},
-      {.text = R"([{"cmd":"LocationInfo"}])", .error = 0},
-      {.text = R"([{"cmd":"RoomUpdate","checked_locations":"x"}])", .error = 1},
-      {.text = R"([{"cmd":"RoomUpdate","checked_locations":[1001.5]}])", .error = 0},
-      {.text = R"([{"cmd":"PrintJSON","data":"x"}])", .error = 1},
-      {.text = R"([{"cmd":"PrintJSON","data":[{"type":"item_id","text":5}]}])", .error = 1},
-      {.text = R"([{"cmd":"PrintJSON"}])", .error = 0},
-      {.text = R"([{"cmd":"Retrieved","keys":5}])", .error = 0},  // passed on, as a key ""
-      {.text = R"([{"cmd":"Retrieved"}])", .error = 0},
-      {.text = R"([{"cmd":"SetReply"}])", .error = 0},
-      {.text = R"([{"cmd":"Bounced","data":1,"games":"x"}])", .error = 1},
+       .outcome = Outcome::Read},
+      {.text = R"([{"cmd":"LocationInfo","locations":5}])", .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"LocationInfo"}])", .outcome = Outcome::Read},
+      {.text = R"([{"cmd":"LocationInfo","locations":[{"item":1,"location":1}]}])",
+       .outcome = Outcome::Dropped},
+      {.text = R"([{"cmd":"RoomUpdate","checked_locations":"x"}])", .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"RoomUpdate","checked_locations":[1001.5]}])", .outcome = Outcome::Read},
+      {.text = R"([{"cmd":"PrintJSON","data":"x"}])", .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"PrintJSON","data":[{"type":"item_id","text":5}]}])",
+       .outcome = Outcome::Reported},
+      {.text = R"([{"cmd":"PrintJSON"}])", .outcome = Outcome::Read},
+      {.text = R"([{"cmd":"Retrieved","keys":5}])",
+       .outcome = Outcome::Read},  // passed on, as a key ""
+      {.text = R"([{"cmd":"Retrieved"}])", .outcome = Outcome::Read},
+      {.text = R"([{"cmd":"SetReply"}])", .outcome = Outcome::Read},
+      {.text = R"([{"cmd":"Bounced","data":1,"games":"x"}])", .outcome = Outcome::Reported},
       {.text = R"([{"cmd":"DataPackage","data":{"games":{"Test Game":{"item_name_to_id":5}}}}])",
-       .error = -1},
-      {.text = R"([{"cmd":"InvalidPacket","type":"cmd","text":"x"}])", .error = 0},
+       .outcome = Outcome::Dropped},
+      {.text = R"([{"cmd":"InvalidPacket","type":"cmd","text":"x"}])", .outcome = Outcome::Read},
+  };
+  auto logs_with = [&](const char* text) {
+    return std::count_if(g.events.begin(), g.events.end(), [&](const ap::Event& e) {
+      const auto* l = std::get_if<ap::event::Log>(&e);
+      return l && l->text.find(text) != std::string::npos;
+    });
   };
   for (const auto& c : cases) {
-    auto errors = std::count_if(g.events.begin(), g.events.end(), [](const ap::Event& e) {
-      const auto* l = std::get_if<ap::event::Log>(&e);
-      return l && l->text.find("onmessage() error") != std::string::npos;
-    });
+    auto errors = logs_with("onmessage() error");
+    auto drops = logs_with("dropped a server message apclientpp can't read safely");
 
     server.send_text(c.text);
     // a valid packet behind it, to know it was handled
@@ -1060,14 +1074,13 @@ TEST_CASE("fake_malformed_and_unexpected_packets") {
         },
         5s);
 
-    auto now = std::count_if(g.events.begin(), g.events.end(), [](const ap::Event& e) {
-      const auto* l = std::get_if<ap::event::Log>(&e);
-      return l && l->text.find("onmessage() error") != std::string::npos;
-    });
-    bool const as_expected = c.error < 0 || (now > errors) == (c.error == 1);
+    bool const reported = logs_with("onmessage() error") > errors;
+    bool const dropped = logs_with("dropped a server message apclientpp can't read safely") > drops;
+    bool const as_expected =
+        reported == (c.outcome == Outcome::Reported) && dropped == (c.outcome == Outcome::Dropped);
     if (!seen || !as_expected) {
-      std::printf("  case %s: %s, error %s\n", c.text.c_str(), seen ? "handled" : "NOT handled",
-                  now > errors ? "reported" : "not reported");
+      std::printf("  case %s: %s, %s, %s\n", c.text.c_str(), seen ? "handled" : "NOT handled",
+                  reported ? "reported" : "not reported", dropped ? "dropped" : "not dropped");
     }
     CHECK(seen);
     CHECK(as_expected);
@@ -1080,6 +1093,45 @@ TEST_CASE("fake_malformed_and_unexpected_packets") {
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 4; }));
   CHECK(g.count<ap::event::ServerRollback>() == 0);
   CHECK(g.no_duplicates());
+}
+
+// A cached data package is used while its checksum matches; one without its name tables (which
+// apclientpp can't read safely) is fetched again instead.
+TEST_CASE("fake_cached_data_package_without_names_is_fetched_again") {
+  TempDir const dir;
+  fake::Server server(room_with(3));
+  auto save = bound_save(server, dir.path);
+  auto config = Game::config(dir.path);
+  config.cache_dir = dir.path / "cache";
+  auto fetches = [&] {
+    auto requests = server.commands("GetDataPackage");
+    return std::ranges::count_if(requests, [](const json& c) {
+      return std::ranges::count(c.value("games", std::vector<std::string>{}), "Test Game") > 0;
+    });
+  };
+  auto fetched_on_connect = [&] {
+    auto before = fetches();
+    Game g(config);
+    g.client.load_save(save);
+    g.client.connect(server.url(), "Player");
+    CHECK(g.run_until([&] { return g.connected(); }));
+    g.run_for(200ms);
+    return fetches() > before;
+  };
+
+  REQUIRE(fetched_on_connect());
+  fs::path package;
+  for (const auto& entry : fs::directory_iterator(config.cache_dir)) {
+    if (entry.path().filename().string().starts_with("datapackage-Test")) package = entry.path();
+  }
+  REQUIRE(!package.empty());
+
+  CHECK(!fetched_on_connect());
+
+  auto j = json::parse(std::ifstream(package));
+  j.erase("location_name_to_id");
+  std::ofstream(package) << j.dump();
+  CHECK(fetched_on_connect());
 }
 
 TEST_CASE("fake_out_of_order_item_indexes") {

@@ -501,6 +501,12 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
   `Connected`, `Refused`, `Disconnected`, `ItemsReceived`, `LocationInfo`, `LocationsChecked`,
   `PrintJSON` (typed parts, unfiltered), `Bounced`, `Retrieved`, `SetReply`, `DataPackage`, and
   `Log` for its own notes and apclientpp's. JSON values are JSON text. No callbacks run mod code.
+- **Malformed packets** never break the session. apclientpp drops one it can't read, and the
+  rest of its message, with a `Log`. Where apclientpp would read a missing field as undefined
+  behaviour instead, the session drops the whole message before apclientpp sees it, with a
+  warning `Log`: a `ReceivedItems` or `LocationInfo` entry without `item`, `location` or
+  `player`, or a `DataPackage` game without `item_name_to_id` or `location_name_to_id`. A
+  cached package without them is fetched again.
 - **Plain sends:** `location_checks`, `location_scouts` (with `create_as_hint`),
   `status_update`, `say`, `set_tags`, `bounce`, `get`, `set`, `set_notify`, `sync`,
   `request_data_package`. They are queued for the I/O thread and never wait. One that meets a

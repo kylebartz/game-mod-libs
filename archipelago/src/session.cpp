@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <list>
 #include <map>
@@ -143,6 +144,63 @@ json parse_or(const std::string& text, const json& fallback) {
   return j.is_discarded() ? fallback : j;
 }
 
+const json& field(const json& j, const char* key) {
+  static const json kNone;
+  if (!j.is_object()) return kNone;
+
+  auto it = j.find(key);
+  return it == j.end() ? kNone : *it;
+}
+
+// The first of `keys` an object lacks; nullptr if it has them all or isn't an object.
+const char* missing_key(const json& j, std::initializer_list<const char*> keys) {
+  if (!j.is_object()) return nullptr;
+
+  for (const char* key : keys) {
+    if (!j.contains(key)) return key;
+  }
+  return nullptr;
+}
+
+std::string unsafe_field_in(const json& command) {
+  const auto& cmd = field(command, "cmd");
+  if (cmd == "ReceivedItems" || cmd == "LocationInfo") {
+    for (const auto& entry : field(command, cmd == "ReceivedItems" ? "items" : "locations")) {
+      if (const char* key = missing_key(entry, {"item", "location", "player"})) {
+        return cmd.get<std::string>() + " entry without \"" + key + "\"";
+      }
+    }
+  } else if (cmd == "DataPackage") {
+    for (const auto& [game, package] : field(field(command, "data"), "games").items()) {
+      if (const char* key = missing_key(package, {"item_name_to_id", "location_name_to_id"})) {
+        return "DataPackage game \"" + game + "\" without \"" + key + "\"";
+      }
+    }
+  }
+  return {};
+}
+
+// apclientpp reads these fields through a const json's operator[], and a missing key there is
+// undefined behaviour (a heap overflow under AddressSanitizer), not an error it can report:
+// ReceivedItems and LocationInfo entries need item, location and player, DataPackage games
+// item_name_to_id and location_name_to_id. Says which one a message lacks, or nothing; whatever
+// else is wrong with it, apclientpp reports.
+std::string unsafe_field(const std::string& message) {
+  if (message.find("ReceivedItems") == std::string::npos &&
+      message.find("LocationInfo") == std::string::npos &&
+      message.find("DataPackage") == std::string::npos) {
+    return {};
+  }
+
+  auto packet = json::parse(message, nullptr, false);
+  if (!packet.is_array()) return {};
+
+  for (const auto& command : packet) {
+    if (auto what = unsafe_field_in(command); !what.empty()) return what;
+  }
+  return {};
+}
+
 }  // namespace
 
 struct Session::Impl {
@@ -231,6 +289,7 @@ struct Session::Impl {
     if (!content) return std::nullopt;
     auto j = json::parse(*content, nullptr, false);
     if (j.is_discarded() || !j.is_object()) return std::nullopt;
+    if (missing_key(j, {"item_name_to_id", "location_name_to_id"}) != nullptr) return std::nullopt;
     return j;
   }
   void learn_names(const std::string& game, const json& data) {
@@ -306,6 +365,13 @@ struct Session::Impl {
       log(Level::Info, "socket open to " + server +
                            (extensions.empty() ? ", uncompressed (no permessage-deflate)"
                                                : ", extensions: " + extensions));
+    };
+    wswrap::message_check_hook() = [this](const std::string& message) {
+      auto what = unsafe_field(message);
+      if (what.empty()) return true;
+
+      log(Level::Warning, "dropped a server message apclientpp can't read safely: " + what);
+      return false;
     };
     detail::ap_log_sink() = [this](const std::string& text) {
       log(Level::Info, "apclientpp: " + text);

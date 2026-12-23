@@ -39,6 +39,13 @@ inline std::function<void(const std::string&)>& open_info_hook() {
   return hook;
 }
 
+// Asked (on the polling thread) about each message before apclientpp sees it: false drops the
+// message.
+inline std::function<bool(const std::string&)>& message_check_hook() {
+  thread_local std::function<bool(const std::string&)> hook;
+  return hook;
+}
+
 class WS final {
  public:
   // NOLINTBEGIN(readability-identifier-naming) -- wswrap's interface: apclientpp uses these names
@@ -58,7 +65,8 @@ class WS final {
         hclose_(std::move(hclose)),
         hmessage_(std::move(hmessage)),
         herror_(std::move(herror)),
-        open_info_(open_info_hook()) {
+        open_info_(open_info_hook()),
+        message_check_(message_check_hook()) {
     ix::initNetSystem();
     shared_->wakeup = wakeup_hook();
 
@@ -150,6 +158,7 @@ class WS final {
           if (hopen_) hopen_();
           break;
         case Event::Kind::Message:
+          if (message_check_ && !message_check_(ev.text)) break;
           if (hmessage_) hmessage_(ev.text);
           break;
         case Event::Kind::Error:
@@ -190,6 +199,7 @@ class WS final {
   onmessage_handler hmessage_;
   onerror_ex_handler herror_;
   std::function<void(const std::string&)> open_info_;
+  std::function<bool(const std::string&)> message_check_;
   bool open_ = false;
   bool closed_ = false;
   ix::WebSocket ws_;  // last: destroyed (and its thread stopped) first
