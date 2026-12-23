@@ -26,6 +26,7 @@ std::optional<size_t> parse_head(const std::vector<std::string_view>& lines, std
       text::split_words(lines[0]) != std::vector<std::string_view>{magic, "1"}) {
     return std::nullopt;
   }
+
   auto head = text::split_words(lines[1]);
   int file_slot = -1;
   size_t count = 0;
@@ -67,6 +68,7 @@ std::optional<std::vector<LocationContents>> LocationCache::parse(std::string_vi
   bool ends_with_newline = true;
   auto lines = text::split_lines(input, ends_with_newline);
   if (!ends_with_newline || !parse_head(lines, kMagic, seed, slot)) return std::nullopt;
+
   std::vector<LocationContents> out;
   auto word = [](std::string_view w) -> std::optional<std::string> {
     if (w == "-") return std::string();
@@ -79,10 +81,12 @@ std::optional<std::vector<LocationContents>> LocationCache::parse(std::string_vi
         !text::parse_int(w[2], e.player) || !text::parse_int(w[3], e.flags)) {
       return std::nullopt;  // a damaged cache is not used at all
     }
+
     auto item = word(w[4]);
     auto player = word(w[5]);
     auto game = word(w[6]);
     if (!item || !player || !game) return std::nullopt;
+
     e.item_name = *item;
     e.player_name = *player;
     e.game = *game;
@@ -97,10 +101,12 @@ bool LocationCache::load(const std::filesystem::path& path, std::string_view see
   seed_ = seed;
   slot_ = slot;
   by_location_.clear();
+
   auto content = text::read_file(path);
   if (!content) return false;
   auto entries = parse(*content, seed, slot);
   if (!entries) return false;
+
   for (auto& e : *entries) {  // NOLINT(readability-use-anyofallof) -- it fills the map as it checks
     if (!by_location_.emplace(e.location, e).second) {  // a location twice: damaged
       by_location_.clear();
@@ -159,10 +165,12 @@ std::vector<std::string> LocationCache::games_without_names() const {
 
 bool LocationCache::write(std::string& error) {
   if (path_.empty()) return true;
+
   std::vector<LocationContents> entries;
   entries.reserve(by_location_.size());
   for (const auto& [id, e] : by_location_) entries.push_back(e);
   std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.location < b.location; });
+
   std::error_code ec;
   if (path_.has_parent_path()) std::filesystem::create_directories(path_.parent_path(), ec);
   return text::replace_file(path_, format(seed_, slot_, entries), error);

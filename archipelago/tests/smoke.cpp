@@ -112,6 +112,7 @@ Args parse(int argc, char** argv) {
     else
       usage();
   }
+
   if (a.server.empty() || a.game.empty() || a.dir.empty() || a.save.empty()) usage();
   return a;
 }
@@ -158,6 +159,7 @@ int main(int argc, char** argv) {
   cfg.check_log_dir = args.dir;
   cfg.ca_file = args.ca_file;
   cfg.confirm_bind = args.bind != "auto";
+
   gml::archipelago::Client client(cfg);
   client.load_save(binding);
   client.connect(args.server, args.slot);
@@ -172,6 +174,7 @@ int main(int argc, char** argv) {
   int64_t our_check = -1;
   size_t applied = 0;
   size_t held = 0;
+
   size_t const apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
   auto start = std::chrono::steady_clock::now();
   auto deadline = start + std::chrono::milliseconds(static_cast<int>(args.wait * 1000));
@@ -184,12 +187,14 @@ int main(int argc, char** argv) {
     check_list.push_back(args.check.substr(at, comma - at));
     at = comma + 1;
   }
+
   size_t next_check = 0;
   auto next_check_at = std::chrono::steady_clock::now();
   auto do_check = [&] {
     if (next_check >= check_list.size() || std::chrono::steady_clock::now() < next_check_at) {
       return;
     }
+
     const auto& which = check_list[next_check];
     if (which == "first-missing") {
       auto missing = client.missing_locations();
@@ -198,10 +203,12 @@ int main(int argc, char** argv) {
     } else {
       our_check = std::stoll(which);
     }
+
     ++next_check;
     next_check_at =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(args.check_interval);
     checked = next_check == check_list.size();
+
     auto r = client.check(our_check, args.game_gave ? gml::archipelago::OwnItem::AlreadyGiven
                                                     : gml::archipelago::OwnItem::Deliver);
     const std::array names = {"sending", "saved offline, sends on reconnect",
@@ -284,6 +291,7 @@ int main(int argc, char** argv) {
           },
           ev);
     }
+
     if (args.resync && resync_ready && !resynced) {
       resynced = true;
       auto print = [](const char* what, const gml::archipelago::ResyncPreview& p) {
@@ -306,12 +314,14 @@ int main(int argc, char** argv) {
       print("resync preview", client.preview_resync());
       print("resync", client.resync());
     }
+
     // a check first, then the tick's items: an own-world item found now is granted now
     bool const late = std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500);
     if (client.binding().bound() ? connected || late
                                  : late && (!connected || args.bind != "confirm")) {
       do_check();  // bound (once connected, if it will), or offline, or staying unbound
     }
+
     if (!args.hint.empty() && connected && !hinted) {
       std::vector<int64_t> ids;
       if (args.hint == "others") {
@@ -326,6 +336,7 @@ int main(int argc, char** argv) {
           at = comma + 1;
         }
       }
+
       if (!ids.empty()) {
         hinted = true;
         std::printf("hint: %s\n", join(ids).c_str());
@@ -333,6 +344,7 @@ int main(int argc, char** argv) {
         client.hint_locations(ids);  // again at once: batched into one request
       }
     }
+
     // one budgeted batch per "tick"
     bool const may_apply = !args.apply_online || connected;
     if (applied < apply_limit && may_apply) {
@@ -346,6 +358,7 @@ int main(int argc, char** argv) {
           std::printf(" %dx%lld", n, static_cast<long long>(id));
         }
         std::printf("\n");
+
         for (const auto& item : batch.items) {
           if (batch.mode == gml::archipelago::ItemBatch::Mode::Found) {
             client.mark_found(item.location);
@@ -362,6 +375,7 @@ int main(int argc, char** argv) {
         }
       }
     }
+
     if (args.until_confirmed && confirmed_ours) break;
     if (args.until_resolved && resolved) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -369,6 +383,7 @@ int main(int argc, char** argv) {
 
   auto b = client.binding();
   std::ofstream(args.save) << b.encode() << "\n";  // the game's save write
+
   std::printf("state: %s\n", client.state() == gml::archipelago::ConnectionState::Connected
                                  ? "connected"
                                  : "not connected");
@@ -387,6 +402,7 @@ int main(int argc, char** argv) {
   std::printf("pending checks: %zu\n", client.pending_check_count());
   auto missing = client.missing_locations();
   std::printf("missing: %s\n", join(missing).c_str());
+
   if (args.lookup) {
     for (auto id : missing) {
       if (auto c = client.lookup(id)) {

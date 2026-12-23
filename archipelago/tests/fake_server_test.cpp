@@ -85,6 +85,7 @@ fake::Room room_with(size_t items, size_t locations = 10) {
                        .receiver = ((id % 2) != 0) ? kOther : kSelf,
                        .flags = 0};
   }
+
   for (size_t k = 0; k < items; ++k) {
     r.items.push_back(from_other(static_cast<int64_t>(2001 + k), static_cast<int64_t>(100 + k)));
     r.items.back().index = static_cast<int64_t>(k);
@@ -129,6 +130,7 @@ struct Game {
       }
       events.push_back(std::move(e));
     }
+
     if (!apply) return;
     auto batch = client.pending_items(budget);
     if (!batch.items.empty()) modes.push_back(batch.mode);
@@ -178,6 +180,7 @@ struct Game {
         return false;
       }
     }
+
     for (const auto& [key, n] : granted) {
       if (n != 1) {
         std::printf("  location %lld of player %d given %d times\n",
@@ -202,11 +205,13 @@ ap::SaveBinding bound_save(fake::Server& server, const fs::path& dir) {
   Game g(dir);
   g.client.load_save(ap::SaveBinding::create());
   g.client.connect(server.url(), "Player");
+
   auto n = server.with_room([](fake::Room& r) { return static_cast<int64_t>(r.items.size()); });
   bool const ok = g.run_until([&] {
     return g.client.binding().bound() && g.client.binding().applied_count == n &&
            g.client.pending_count() == 0;
   });
+
   CHECK(ok);
   CHECK(g.no_duplicates());
   return g.client.binding();
@@ -231,7 +236,9 @@ TEST_CASE("fake_bind_confirm_merges_unbound_checks") {
   Game g(dir.path);
   auto save = ap::SaveBinding::create();
   g.client.load_save(save);
+
   CHECK(g.client.check(1001) == ap::CheckResult::SavedUnbound);  // played offline first
+
   g.bind = Game::Bind::Ignore;
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::BindProposed>() == 1; }));
@@ -240,6 +247,7 @@ TEST_CASE("fake_bind_confirm_merges_unbound_checks") {
     CHECK(p->slot_name == "Player");
     CHECK(p->unbound_checks == 1);
   }
+
   // Nothing of the unbound save goes out, and no items come in, before the player confirms.
   g.run_for(300ms);
   CHECK(checks_sent(server, 1001) == 0);
@@ -252,6 +260,7 @@ TEST_CASE("fake_bind_confirm_merges_unbound_checks") {
   if (const auto* b = g.last<ap::event::SaveBound>()) CHECK(b->merged_checks == 1);
   CHECK(fake::wait_until([&] { return checks_sent(server, 1001) >= 1; }));
   CHECK(g.run_until([&] { return g.count<ap::event::CheckConfirmed>() == 1; }));
+
   auto b = g.client.binding();
   CHECK(b.bound());
   CHECK(b.seed == server.with_room([](fake::Room& r) { return r.seed; }));
@@ -271,16 +280,19 @@ TEST_CASE("fake_bind_declined_stays_unbound_until_next_connect") {
   g.client.load_save(ap::SaveBinding::create());
   g.client.check(1001);
   g.client.connect(server.url(), "Player");
+
   CHECK(g.run_until([&] { return g.count<ap::event::BindProposed>() == 1; }));
   g.run_for(300ms);
   CHECK(!g.client.binding().bound());
   CHECK((g.client.pending_count() == 0 && g.applied.empty()));
   CHECK(checks_sent(server, 1001) == 0);
+
   // A reconnect after a drop doesn't ask again in the same connect()...
   server.drop();
   CHECK(g.run_until([&] { return server.count("Connect") == 2 && g.connected(); }));
   g.run_for(300ms);
   CHECK(g.count<ap::event::BindProposed>() == 1);
+
   // ... a new connect() does.
   g.bind = Game::Bind::Confirm;
   g.client.connect(server.url(), "Player");
@@ -297,6 +309,7 @@ TEST_CASE("fake_bound_save_of_another_seed_is_refused") {
   save.seed = "99998888777766665555";
   save.slot = kSelf;
   save.slot_name = "Player";
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
@@ -306,6 +319,7 @@ TEST_CASE("fake_bound_save_of_another_seed_is_refused") {
     CHECK(p->save_seed == save.seed);
     CHECK(p->server_seed == server.with_room([](fake::Room& r) { return r.seed; }));
   }
+
   CHECK(g.client.check(1001) == ap::CheckResult::SavedOffline);
   g.run_for(500ms);
   CHECK(server.count("Connect") == 0);  // not even Connect
@@ -323,6 +337,7 @@ TEST_CASE("fake_bound_save_of_another_slot_is_refused") {
   save.seed = seed;
   save.slot = 7;  // the server says "Player" is slot 1
   save.slot_name = "Player";
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Somebody");  // a bound save connects as its own slot
@@ -333,6 +348,7 @@ TEST_CASE("fake_bound_save_of_another_slot_is_refused") {
   }
   CHECK((!server.commands("Connect").empty() &&
          server.commands("Connect").front().value("name", "") == "Player"));
+
   g.client.check(1001);
   g.run_for(500ms);
   CHECK(server.count("LocationChecks") == 0);
@@ -346,6 +362,7 @@ TEST_CASE("fake_refused_slot") {
   Game g(dir.path);
   g.client.load_save(ap::SaveBinding::create());
   g.client.connect(server.url(), "Nobody");
+
   CHECK(g.run_until([&] { return g.count<ap::event::Refused>() == 1; }));
   if (const auto* r = g.last<ap::event::Refused>()) {
     CHECK(r->errors == std::vector<std::string>{"InvalidSlot"});
@@ -366,12 +383,14 @@ TEST_CASE("fake_rollback_stops_items_and_clears_when_restored") {
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
+
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1; }));
   if (const auto* r = g.last<ap::event::ServerRollback>()) {
     CHECK((r->save_items == 5 && r->server_items == 3));
     CHECK(r->resync_available);
   }
   CHECK(g.client.server_rollback());
+
   // No items while it lasts, new ones neither; checks are still logged and sent.
   server.give({from_other(2100, 900)});
   CHECK(g.client.check(1001) == ap::CheckResult::Sending);
@@ -389,6 +408,7 @@ TEST_CASE("fake_rollback_stops_items_and_clears_when_restored") {
     r.checked.clear();
   });
   server.drop();
+
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollbackResolved>() == 1; }));
   if (const auto* r = g.last<ap::event::ServerRollbackResolved>()) CHECK(!r->by_resync);
   CHECK(g.run_until([&] { return g.applied.size() == 1 && g.applied.contains(5); }));
@@ -403,9 +423,11 @@ TEST_CASE("fake_rollback_same_length_other_entries") {
   fake::Server server(room_with(5));
   auto save = bound_save(server, dir.path);
   server.with_room([](fake::Room& r) { r.items[2].item = 4242; });  // re-hosted: another list
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
+
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1; }));
   if (const auto* r = g.last<ap::event::ServerRollback>()) {
     CHECK((r->save_items == 5 && r->server_items == 5));
@@ -418,16 +440,19 @@ TEST_CASE("fake_rollback_detected_mid_session") {
   TempDir const dir;
   fake::Server server(room_with(5));
   auto save = bound_save(server, dir.path);
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.connected(); }));
   g.run_for(200ms);
   CHECK(g.count<ap::event::ServerRollback>() == 0);
+
   // The full list again (as a Sync answer), now shorter.
   server.with_room([](fake::Room& r) { r.items.resize(2); });
   server.send(
       json::array({server.with_room([&](fake::Room&) { return server.received_items(0); })}));
+
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1; }));
   CHECK(g.client.server_rollback());
 }
@@ -447,10 +472,12 @@ struct ResyncSetup {
     auto c = from_other(2003, 103);
     auto d = from_other(2004, 104);
     auto e = from_other(2005, 105);
+
     old_list = {s, a, b, c, d};
     new_list = {s, c, a, e, s};
     for (size_t k = 0; k < old_list.size(); ++k) old_list[k].index = static_cast<int64_t>(k);
     for (size_t k = 0; k < new_list.size(); ++k) new_list[k].index = static_cast<int64_t>(k);
+
     server.with_room([&](fake::Room& r) { r.items = old_list; });
     save = bound_save(server, dir.path);
     server.with_room([&](fake::Room& r) { r.items = new_list; });
@@ -462,10 +489,12 @@ TEST_CASE("fake_resync_matches_by_identity") {
   Game g(s.dir.path);
   g.client.load_save(s.save);
   g.client.connect(s.server.url(), "Player");
+
   CHECK(g.run_until([&] { return g.count<ap::event::ResyncReady>() == 1; }));
   CHECK(g.count<ap::event::ServerRollback>() == 1);
   if (const auto* r = g.last<ap::event::ServerRollback>()) CHECK(r->resync_available);
   if (const auto* r = g.last<ap::event::ResyncReady>()) CHECK(r->available);
+
   auto p = g.client.preview_resync();
   CHECK(p.status == ap::ResyncPreview::Status::Available);
   CHECK(p.matched.size() == 2);  // C and A, by (finding player, location), not by position
@@ -483,6 +512,7 @@ TEST_CASE("fake_resync_matches_by_identity") {
   if (const auto* r = g.last<ap::event::ServerRollbackResolved>()) CHECK(r->by_resync);
   CHECK(g.run_until([&] { return g.applied.size() == 1 && g.applied.contains(3); }));  // E
   CHECK((!g.modes.empty() && g.modes.back() == ap::ItemBatch::Mode::Retry));
+
   auto b = g.client.binding();
   CHECK(b.applied_count == 5);
   CHECK(b.pickups.size() == 2);  // B and D kept, applied silently when they come back
@@ -493,6 +523,7 @@ TEST_CASE("fake_resync_matches_by_identity") {
   if (const auto* c = g.last<ap::event::PickupsConfirmed>()) {
     CHECK((c->items.size() == 1 && !c->items.empty() && c->items[0].location == 2002));
   }
+
   g.run_for(200ms);
   CHECK(g.client.binding().applied_count == 6);
   CHECK(g.client.binding().pickups.size() == 1);
@@ -505,14 +536,17 @@ TEST_CASE("fake_resync_unavailable_without_the_item_list_cache") {
   for (const auto& e : fs::directory_iterator(s.dir.path)) {
     if (e.path().filename().string().starts_with("items-")) fs::remove(e.path());
   }
+
   Game g(s.dir.path);
   g.client.load_save(s.save);
   g.client.connect(s.server.url(), "Player");
+
   CHECK(g.run_until([&] { return g.count<ap::event::ResyncReady>() == 1; }));
   if (const auto* r = g.last<ap::event::ServerRollback>()) CHECK(!r->resync_available);
   if (const auto* r = g.last<ap::event::ResyncReady>()) CHECK(!r->available);
   CHECK(g.client.preview_resync().status == ap::ResyncPreview::Status::Unavailable);
   CHECK(g.client.resync().status == ap::ResyncPreview::Status::Unavailable);
+
   g.run_for(200ms);
   CHECK(g.client.server_rollback());
   CHECK(g.client.binding().applied_count == 5);
@@ -528,12 +562,14 @@ TEST_CASE("fake_resync_unavailable_with_a_damaged_item_list_cache") {
     std::ifstream in(path);
     for (std::string line; std::getline(in, line);) lines.push_back(line);
   }
+
   CHECK(lines.size() == 7);
   if (lines.size() > 4) lines[4] = "2 garbage";
   {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     for (const auto& l : lines) out << l << "\n";
   }
+
   Game g(s.dir.path);
   g.client.load_save(s.save);
   g.client.connect(s.server.url(), "Player");
@@ -557,11 +593,13 @@ TEST_CASE("fake_resync_waits_for_the_readiness_probe") {
     return true;  // not answered yet: the server is "still processing"
   });
   auto probe_count = [&] { return s.server.with_room([&](fake::Room&) { return probes.size(); }); };
+
   Game g(s.dir.path);
   g.client.load_save(s.save);
   g.client.connect(s.server.url(), "Player");
   CHECK(
       g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1 && probe_count() == 1; }));
+
   // Sync, then the probe, after the resent check log, on the same connection.
   {
     auto all = s.server.commands();
@@ -577,6 +615,7 @@ TEST_CASE("fake_resync_waits_for_the_readiness_probe") {
     CHECK((sync >= 0 && get > sync));
     CHECK((checks < 0 || checks < sync));  // no logged checks here, so none may be sent at all
   }
+
   g.run_for(300ms);
   CHECK(g.count<ap::event::ResyncReady>() == 0);
   CHECK(g.client.preview_resync().status == ap::ResyncPreview::Status::NotReady);
@@ -586,6 +625,7 @@ TEST_CASE("fake_resync_waits_for_the_readiness_probe") {
   // The connection drops with the probe unanswered; the new connection probes again.
   s.server.drop();
   CHECK(g.run_until([&] { return probe_count() == 2; }));
+
   // The first connection's probe, answered late on the new one: stale, ignored.
   auto answer = [&](size_t k) {
     s.server.with_room([&](fake::Room&) {
@@ -596,10 +636,12 @@ TEST_CASE("fake_resync_waits_for_the_readiness_probe") {
       s.server.send(json::array({reply}));
     });
   };
+
   answer(0);
   g.run_for(300ms);
   CHECK(g.count<ap::event::ResyncReady>() == 0);
   CHECK(g.client.preview_resync().status == ap::ResyncPreview::Status::NotReady);
+
   answer(1);
   CHECK(g.run_until([&] { return g.count<ap::event::ResyncReady>() == 1; }));
   if (const auto* r = g.last<ap::event::ResyncReady>()) CHECK(r->available);
@@ -612,17 +654,20 @@ TEST_CASE("fake_drop_while_live_items_arrive") {
   TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
+
   Game g(dir.path);
   g.budget = 1;  // slow, so drops land in the middle of applying
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.connected(); }));
+
   int64_t next = 0;
   for (int round = 0; round < 4; ++round) {
     for (int k = 0; k < 10; ++k, ++next) server.give({from_other(3000 + next, 700 + next)});
     server.drop();  // right behind the last packet
     CHECK(g.run_until([&] { return g.connected() && g.applied.size() >= 2; }));
   }
+
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 43; }, 20s));
   g.run_for(200ms);
   CHECK(g.applied.size() == 40);
@@ -635,6 +680,7 @@ TEST_CASE("fake_drop_between_location_checks_and_the_reply") {
   TempDir const dir;
   fake::Server server(room_with(0));
   auto save = bound_save(server, dir.path);
+
   // The server processes the first LocationChecks for 1002 (our own item) and for 1001
   // (another player's), then the connection drops before it answers.
   std::atomic<bool> dropped{false};
@@ -648,24 +694,29 @@ TEST_CASE("fake_drop_between_location_checks_and_the_reply") {
     c.close();
     return true;
   });
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   // The scout answer is in once lookup() knows the location.
   CHECK(g.run_until([&] { return g.client.lookup(1002).has_value(); }));
+
   g.client.check(1001);
   g.client.check(1002);  // own world: offered at once as Found
   g.client.goal();
+
   CHECK(g.run_until([&] { return dropped && g.connected() && server.connections() == 3; }));
   CHECK(g.run_until([&] { return g.count<ap::event::PickupsConfirmed>() == 1; }));
   CHECK(g.run_until([&] { return g.count<ap::event::CheckConfirmed>() == 2; }));
+
   g.run_for(500ms);
   CHECK((g.granted[{kSelf, 1002}] == 1));  // given once, at pickup
   CHECK(g.applied.empty());                // the server's entry for it was absorbed
   CHECK((g.client.binding().applied_count == 1 && g.client.binding().pickups.empty()));
   CHECK(g.count<ap::event::CheckConfirmed>() == 2);  // once per location
   CHECK(checks_sent(server, 1002) >= 2);             // resent on the new connection
-  int goals = 0;                                     // resent on the new connection
+
+  int goals = 0;  // resent on the new connection
   for (const auto& c : server.commands("StatusUpdate")) {
     goals += static_cast<int>(c.value("status", 0) == 30 && c.value("conn", 0) == 3);
   }
@@ -678,6 +729,7 @@ TEST_CASE("fake_drop_before_the_server_processes_checks") {
   TempDir const dir;
   fake::Server server(room_with(0));
   auto save = bound_save(server, dir.path);
+
   std::atomic<bool> dropped{false};
   server.set_hook([&](fake::Conn& c, const json& command) {
     if (dropped || command.value("cmd", "") != "LocationChecks" || !has_location(command, 1003)) {
@@ -687,11 +739,14 @@ TEST_CASE("fake_drop_before_the_server_processes_checks") {
     c.close();  // never processed
     return true;
   });
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.client.lookup(1003).has_value(); }));
+
   g.client.check(1003);
+
   CHECK(g.run_until([&] { return g.count<ap::event::CheckConfirmed>() == 1; }));
   CHECK(server.with_room([](fake::Room& r) { return r.checked.count(1003) == 1; }));
   CHECK(server.connections() == 3);
@@ -704,15 +759,18 @@ TEST_CASE("fake_found_item_gives_way_to_the_server_entry") {
   TempDir const dir;
   fake::Server server(room_with(0));
   auto save = bound_save(server, dir.path);
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.client.lookup(1004).has_value(); }));
+
   g.apply = false;  // the game is busy (a cutscene)
   g.client.check(1004);
   CHECK(fake::wait_until(
       [&] { return server.with_room([](fake::Room& r) { return r.items.size(); }) == 1; }));
   g.run_for(300ms);
+
   g.apply = true;
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 1; }));
   g.run_for(200ms);
@@ -731,10 +789,12 @@ TEST_CASE("fake_drop_during_connect") {
     c.close();  // no answer to Connect
     return true;
   });
+
   Game g(dir.path);
   g.client.load_save(ap::SaveBinding::create());
   g.client.check(1001);
   g.client.connect(server.url(), "Player");
+
   CHECK(g.run_until([&] { return g.applied.size() == 3; }, 20s));
   g.run_for(100ms);
   CHECK(server.connections() == 3);
@@ -753,19 +813,23 @@ TEST_CASE("fake_drop_while_a_bind_is_proposed") {
   g.client.load_save(save);
   g.client.check(1001);
   g.client.connect(server.url(), "Player");
+
   CHECK(g.run_until([&] { return g.count<ap::event::BindProposed>() == 1; }));
+
   server.stop();  // the player answers after the connection is gone
   CHECK(g.run_until([&] { return !g.connected(); }));
   g.client.confirm_bind();  // too late: nothing happens
   g.run_for(200ms);
   CHECK(g.count<ap::event::SaveBound>() == 0);
   CHECK(!g.client.binding().bound());
+
   server.start();
   CHECK(g.run_until([&] { return g.count<ap::event::BindProposed>() == 2; }, 20s));  // asked again
   g.client.confirm_bind();
   CHECK(g.run_until([&] { return g.applied.size() == 3; }));
   CHECK(g.count<ap::event::SaveBound>() == 1);
   if (const auto* b = g.last<ap::event::SaveBound>()) CHECK(b->merged_checks == 1);
+
   auto b = g.client.binding();
   auto merged = dir.path / ap::CheckLog::merged_file_name(save.save_id, b.seed, b.slot);
   CHECK((fs::exists(merged) && !fs::exists(merged.string() + ".2")));
@@ -782,6 +846,7 @@ TEST_CASE("fake_sends_while_the_connection_drops") {
   cfg.game = "Test Game";
   ap::Session session(cfg);
   session.connect(server.url(), "Player");
+
   for (int round = 0; round < 4; ++round) {
     CHECK(fake::wait_until([&] { return session.state() == ap::ConnectionState::Connected; }));
     std::atomic<bool> stop{false};
@@ -793,6 +858,7 @@ TEST_CASE("fake_sends_while_the_connection_drops") {
         session.get({"key"});
       }
     });
+
     std::this_thread::sleep_for(20ms);
     server.drop();
     std::this_thread::sleep_for(50ms);
@@ -800,6 +866,7 @@ TEST_CASE("fake_sends_while_the_connection_drops") {
     spam.join();
     session.poll();
   }
+
   CHECK(fake::wait_until([&] { return session.state() == ap::ConnectionState::Connected; }));
   session.location_checks({1001});
   CHECK(fake::wait_until(
@@ -842,6 +909,7 @@ TEST_CASE("fake_large_backlog") {
             : ap::Item{.index = 0, .item = 77, .location = -2, .player = 0, .flags = 0});
     room.items.back().index = static_cast<int64_t>(k);
   }
+
   fake::Server server(room);
   auto memory_before = peak_memory_kib();
 
@@ -855,6 +923,7 @@ TEST_CASE("fake_large_backlog") {
     g.frame();
     return g.client.pending_count() == kItems;
   }));
+
   double const to_offered = ms_since(t0);
   g.apply = true;
   auto t1 = std::chrono::steady_clock::now();
@@ -863,6 +932,7 @@ TEST_CASE("fake_large_backlog") {
     g.frame();
     ++frames;
   }
+
   double const to_apply = ms_since(t1);
   CHECK(g.applied.size() == kItems);
   CHECK(std::cmp_equal(g.client.binding().applied_count, kItems));
@@ -909,6 +979,7 @@ TEST_CASE("fake_large_backlog") {
       kItems, to_offered, to_apply, frames,
       (frames != 0U) ? to_apply * 1000 / static_cast<double>(frames) : 0.0, reconnect, kLive, live,
       reload, encoded, memory_before, memory_after);
+
   CHECK(to_offered < 5000);
   CHECK(to_apply < 5000);
   CHECK(live < 30000);
@@ -973,12 +1044,14 @@ TEST_CASE("fake_malformed_and_unexpected_packets") {
       const auto* l = std::get_if<ap::event::Log>(&e);
       return l && l->text.find("onmessage() error") != std::string::npos;
     });
+
     server.send_text(c.text);
     // a valid packet behind it, to know it was handled
     server.send(json::array({{{"cmd", "PrintJSON"},
                               {"type", "Chat"},
                               {"message", c.text},
                               {"data", json::array({{{"text", "marker"}}})}}}));
+
     bool const seen = g.run_until(
         [&] {
           for (const auto& e : g.events) {
@@ -988,6 +1061,7 @@ TEST_CASE("fake_malformed_and_unexpected_packets") {
           return false;
         },
         5s);
+
     auto now = std::count_if(g.events.begin(), g.events.end(), [](const ap::Event& e) {
       const auto* l = std::get_if<ap::event::Log>(&e);
       return l && l->text.find("onmessage() error") != std::string::npos;
@@ -1003,6 +1077,7 @@ TEST_CASE("fake_malformed_and_unexpected_packets") {
   // Still the same session, still in step: a new item arrives and is applied once.
   CHECK((server.connections() == 2 && g.connected()));
   CHECK((g.client.binding().applied_count == 3 && g.client.pending_count() == 0));
+
   server.give({from_other(2100, 900)});
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 4; }));
   CHECK(g.count<ap::event::ServerRollback>() == 0);
@@ -1013,6 +1088,7 @@ TEST_CASE("fake_out_of_order_item_indexes") {
   TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
@@ -1049,6 +1125,7 @@ TEST_CASE("fake_out_of_order_item_indexes") {
   server.send(json::array({again}));
   server.send(json::array({again}));
   g.run_for(300ms);
+
   CHECK(g.client.binding().applied_count == 6);
   CHECK(g.applied.size() == 3);
   CHECK(g.count<ap::event::ServerRollback>() == 0);
@@ -1059,12 +1136,15 @@ TEST_CASE("fake_room_info_again_mid_session") {
   TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.connected(); }));
+
   server.send(json::array({server.with_room([&](fake::Room&) { return server.room_info(); })}));
   CHECK(fake::wait_until([&] { return server.count("Connect") == 2; }));
+
   server.give({from_other(2100, 900)});
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 4; }));
   g.run_for(200ms);
@@ -1084,6 +1164,7 @@ TEST_CASE("fake_broken_connected_packet") {
     c.send(json::array({{{"cmd", "Connected"}, {"team", 0}, {"slot", 1}}}));  // no players, ...
     return true;
   });
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
@@ -1091,6 +1172,7 @@ TEST_CASE("fake_broken_connected_packet") {
   g.run_for(300ms);
   CHECK((!g.connected() && g.count<ap::event::Connected>() == 0));
   CHECK(g.client.check(1001) == ap::CheckResult::SavedOffline);
+
   broken = false;
   server.drop();
   CHECK(g.run_until([&] { return g.connected(); }));
@@ -1106,6 +1188,7 @@ TEST_CASE("fake_connected_and_items_in_separate_messages") {
   fake::Server server(room_with(5));
   auto save = bound_save(server, dir.path);
   server.give({from_other(2100, 900), from_other(2101, 901)});
+
   std::thread later;
   server.set_hook([&](fake::Conn& c, const json& command) {
     if (command.value("cmd", "") != "Connect") return false;
@@ -1119,12 +1202,14 @@ TEST_CASE("fake_connected_and_items_in_separate_messages") {
     });
     return true;
   });
+
   Game g(dir.path);
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1; }));
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollbackResolved>() == 1; }));
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 7; }));
+
   if (later.joinable()) later.join();
   g.run_for(200ms);
   CHECK((g.applied.size() == 2 && g.applied.contains(5) && g.applied.contains(6)));

@@ -73,10 +73,12 @@ class WS final {
       tls.caFile = cert_store.empty() ? "SYSTEM" : cert_store;
       ws_.setTLSOptions(tls);
     }
+
     std::weak_ptr<Shared> const weak = shared_;
     ws_.setOnMessageCallback([weak](const ix::WebSocketMessagePtr& msg) {
       auto shared = weak.lock();
       if (!shared) return;
+
       Event ev;
       switch (msg->type) {
         case ix::WebSocketMessageType::Open:
@@ -100,12 +102,14 @@ class WS final {
         default:
           return;  // ping/pong/fragments are IXWebSocket's business
       }
+
       {
         std::scoped_lock const lock(shared->mutex);
         shared->events.push_back(std::move(ev));
       }
       if (shared->wakeup) shared->wakeup();
     });
+
     ws_.start();
   }
 
@@ -136,6 +140,7 @@ class WS final {
       std::scoped_lock const lock(shared_->mutex);
       events.swap(shared_->events);
     }
+
     for (auto& ev : events) {
       if (closed_) break;
       switch (ev.kind) {
@@ -156,6 +161,7 @@ class WS final {
           break;
       }
     }
+
     return !events.empty();
   }
 

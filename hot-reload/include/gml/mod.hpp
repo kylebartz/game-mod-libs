@@ -62,6 +62,7 @@ constexpr bool has_printf_conversion(std::string_view text) {
   constexpr std::string_view kLengths = "hljztLI";
   constexpr std::string_view kConversions = "diouxXeEfFgGaAcspn%";
   auto is_width = [](char c) { return (c >= '0' && c <= '9') || c == '.' || c == '*'; };
+
   for (std::size_t i = 0; i < text.size(); ++i) {
     if (text[i] != '%') continue;
     std::size_t j = i + 1;

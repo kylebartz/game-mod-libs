@@ -85,12 +85,14 @@ void log_line(std::string_view level, std::string_view source, std::string_view 
   std::string line = std::format("{:02}:{:02}:{:02}.{:03} {:<5} {:<4} {}", t.wHour, t.wMinute,
                                  t.wSecond, t.wMilliseconds, level, source, message);
   if (line.size() > kLineMax) line.resize(kLineMax);
+
   std::scoped_lock const lock(log_mutex);
   if (log_file != nullptr) {
     std::fputs(line.c_str(), log_file);
     std::fputc('\n', log_file);
     std::fflush(log_file);
   }
+
   recent.push_back(std::move(line));
   if (recent.size() > kRecentMax) recent.pop_front();
 }
@@ -118,6 +120,7 @@ std::string narrow(const fs::path& path) {
   const std::wstring& wide = path.native();
   int const size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
                                        nullptr, 0, nullptr, nullptr);
+
   std::string out(size > 0 ? static_cast<size_t>(size) : 0, '\0');
   if (size > 0) {
     WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), size,
@@ -139,11 +142,13 @@ void host_log(void* /*unused*/, gml_mod_log_level level, const char* message) {
 
 int host_hook(void* /*unused*/, void* target, void* detour, void** original) {
   if (target == nullptr || detour == nullptr || original == nullptr) return -1;
+
   auto added = hooks.add(target, detour);
   if (!added) {
     logf("ERROR", "hook at {} failed: {}", target, added.error());
     return -1;
   }
+
   *original = *added;
   return 0;
 }
@@ -152,10 +157,12 @@ int host_unhook(void* /*unused*/, void* target) { return hooks.remove(target) ? 
 
 void* host_state(void* /*unused*/, const char* name, size_t size) {
   if (name == nullptr) return nullptr;
+
   std::scoped_lock const lock(state_mutex);
   if (auto it = blocks.find(name); it != blocks.end()) {
     return it->second.size == size ? it->second.data : nullptr;
   }
+
   // VirtualAlloc memory is zero-filled and lives as long as the process
   void* data =
       VirtualAlloc(nullptr, (size != 0U) ? size : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -302,12 +309,15 @@ bool load() {
 void unload() {
   std::scoped_lock const lock(mod_mutex);
   if (!mod_loaded) return;
+
   DWORD exception = 0;
   if (!call_shutdown(mod_shutdown, &exception)) {
     logf("ERROR", "the mod crashed in {} (exception {:#010x})", GML_MOD_SHUTDOWN_NAME, exception);
   }
+
   remove_all_hooks();
   forget_command_handler();
+
   // The module is deliberately not freed (see the top of this file).
   mod_module = nullptr;
   mod_shutdown = nullptr;
@@ -327,18 +337,22 @@ DWORD WINAPI watch_thread(LPVOID /*unused*/) {
   FILETIME candidate{};
   ULONGLONG candidate_size = 0;
   DWORD candidate_since = 0;
+
   for (;;) {
     // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the watcher polls the mod file
     Sleep(250);
+
     FILETIME time;
     ULONGLONG size = 0;
     if (!file_write_time(config.mod, &time, &size)) continue;  // mid-deploy, or removed
+
     FILETIME attempted;
     {
       std::scoped_lock const lock(mod_mutex);
       attempted = attempted_write_time;
     }
     if (CompareFileTime(&time, &attempted) == 0) continue;
+
     // a new version: wait until it has stopped changing, so a copy in progress isn't loaded
     if (CompareFileTime(&time, &candidate) != 0 || size != candidate_size) {
       candidate = time;
@@ -346,6 +360,7 @@ DWORD WINAPI watch_thread(LPVOID /*unused*/) {
       candidate_since = GetTickCount();
       continue;
     }
+
     if (GetTickCount() - candidate_since < 750) continue;
     logf("INFO", "the mod file changed: reloading");
     reload();
@@ -401,10 +416,12 @@ std::string run_mod_command(const std::string& line) {
     handler = mod_loaded ? command_handler : nullptr;
     user = command_user;
   }
+
   if (handler == nullptr) {
     return std::string("error: unknown command; host commands: ") + kHostCommands +
            (mod_loaded ? "; the mod takes none" : "; no mod loaded") + "\n";
   }
+
   std::string reply;
   DWORD exception = 0;
   int const result = call_command(handler, user, line.c_str(), append_reply, &reply, &exception);
@@ -417,6 +434,7 @@ std::string run_mod_command(const std::string& line) {
     return std::string("error: unknown command; host commands: ") + kHostCommands +
            "; the mod doesn't know it either\n";
   }
+
   if (reply.empty() || reply.back() != '\n') reply += '\n';
   return reply;
 }
@@ -434,6 +452,7 @@ std::string run_command(const std::string& line) {
       std::scoped_lock const handler_lock(command_mutex);
       commands = command_handler != nullptr;
     }
+
     std::string const numbers =
         std::format(R"("loaded":{},"generation":{},"hooks":{},"commands":{},"pid":{},"abi":{})",
                     mod_loaded, mod_loaded ? generation - 1 : generation, hook_count, commands,
@@ -454,6 +473,7 @@ std::string run_command(const std::string& line) {
   if (command == "log") {
     size_t count = 50;
     if (!argument.empty()) count = std::strtoul(argument.c_str(), nullptr, 10);
+
     std::scoped_lock const lock(log_mutex);
     std::string out;
     size_t const start = recent.size() > count ? recent.size() - count : 0;
@@ -468,6 +488,7 @@ void serve(SOCKET client) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- Winsock takes options as char*
   setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
              sizeof timeout);
+
   std::string line;
   std::array<char, 256> buffer{};
   while (line.find('\n') == std::string::npos && line.size() < 1024) {
@@ -477,6 +498,7 @@ void serve(SOCKET client) {
   }
   line = line.substr(0, line.find('\n'));
   while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+
   std::string const reply = run_command(line);
   for (size_t sent = 0; sent < reply.size();) {
     int const n = send(client, &reply[sent], static_cast<int>(reply.size() - sent), 0);
@@ -488,11 +510,13 @@ void serve(SOCKET client) {
 DWORD WINAPI server_thread(LPVOID /*unused*/) {
   WSADATA wsa;
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return logf("ERROR", "WSAStartup failed"), 0;
+
   SOCKET const listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   BOOL exclusive = TRUE;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- Winsock takes options as char*
   setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
              sizeof exclusive);
+
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_port = htons(static_cast<u_short>(config.port));
@@ -504,6 +528,7 @@ DWORD WINAPI server_thread(LPVOID /*unused*/) {
     closesocket(listener);
     return 0;
   }
+
   logf("INFO", "commands on 127.0.0.1:{}", config.port);
   for (;;) {
     SOCKET const client = accept(listener, nullptr, nullptr);
@@ -524,6 +549,7 @@ void read_config() {
   config.port =
       static_cast<int>(GetPrivateProfileIntW(L"hot-reload", L"port", config.port, ini.c_str()));
   config.watch = GetPrivateProfileIntW(L"hot-reload", L"watch", 1, ini.c_str()) != 0;
+
   std::error_code ec;
   if (!fs::exists(ini, ec)) logf("WARN", "no {}: using defaults", narrow(ini));
 }
@@ -539,6 +565,7 @@ DWORD WINAPI startup_thread(LPVOID /*unused*/) {
   logf("INFO", "hot-reload host " GML_VERSION " in pid {}", GetCurrentProcessId());
   read_config();
   load();
+
   // Both threads run until the process exits: nothing unloads the host.
   // NOLINTBEGIN(bugprone-unsafe-functions) -- the host's threads live as long as the process
   if (config.port != 0) CloseHandle(CreateThread(nullptr, 0, server_thread, nullptr, 0, nullptr));

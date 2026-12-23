@@ -52,6 +52,7 @@ bool patch_fits(const std::uint8_t* target, std::size_t size) {
   DWORD64 image = 0;
   const RUNTIME_FUNCTION* function = RtlLookupFunctionEntry(address, &image, nullptr);
   if (function == nullptr) return true;
+
   const DWORD64 end = image + function->EndAddress;
   for (DWORD64 at = std::max(end, address); at < address + size; ++at) {
     if (!is_padding(*reinterpret_cast<const std::uint8_t*>(at))) return false;
@@ -63,6 +64,7 @@ bool patch_fits(const std::uint8_t* target, std::size_t size) {
 std::expected<safetyhook::InlineHook, std::string> create_hook(void* target, void* detour) {
   auto hook = safetyhook::InlineHook::create(target, detour, safetyhook::InlineHook::StartDisabled);
   if (!hook) return std::unexpected(describe(hook.error()));
+
   const std::size_t patched = hook->original_bytes().size();
   if (!patch_fits(hook->target(), patched)) {
     return std::unexpected(std::format(
@@ -70,6 +72,7 @@ std::expected<safetyhook::InlineHook, std::string> create_hook(void* target, voi
         "than the jump)",
         patched));
   }
+
   if (auto enabled = hook->enable(); !enabled) return std::unexpected(describe(enabled.error()));
   return std::move(*hook);
 }
@@ -87,6 +90,7 @@ bool HookSet::remove(void* target) {
   auto it = std::ranges::find(installed_, static_cast<std::uint8_t*>(target),
                               &safetyhook::InlineHook::target);
   if (it == installed_.end()) return false;
+
   const bool disabled = it->disable().has_value();
   (disabled ? retired_ : stuck_).push_back(std::move(*it));
   installed_.erase(it);
@@ -106,6 +110,7 @@ HookSet::Cleared HookSet::clear() {
     installed.swap(installed_);
     retired.swap(retired_);
   }
+
   Cleared cleared{.removed = installed.size(), .stuck = {}};
   // Disabling restores the original bytes (and moves any thread in the middle of them).
   for (auto& hook : installed) {
@@ -117,6 +122,7 @@ HookSet::Cleared HookSet::clear() {
       stuck_.push_back(std::move(hook));
     }
   }
+
   if (retired.empty()) return cleared;
   // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the time calls need to leave a trampoline
   Sleep(100);

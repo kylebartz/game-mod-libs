@@ -37,6 +37,7 @@ bool on_init(gml::mod::Host& host) {
     host.error("game_score not found: this sample only works in fake-game.exe");
     return false;
   }
+
   if (!host.hook(target, &score_detour, &original_score)) return false;
   host.on_command(&on_command);
   host.info("sample mod (bonus %d) loaded, generation %u, %ld calls so far", SAMPLE_BONUS,

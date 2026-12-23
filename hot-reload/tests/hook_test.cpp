@@ -62,6 +62,7 @@ class CodePage {
     if (!adjacent) next_ = (next_ + 15) & ~std::size_t{15};
     std::uint8_t* at = base_ + next_;
     std::memcpy(at, code.data(), code.size());
+
     functions_[count_++] = RUNTIME_FUNCTION{
         .BeginAddress = static_cast<DWORD>(next_),
         .EndAddress = static_cast<DWORD>(next_ + code.size()),
@@ -110,24 +111,30 @@ int detour_jcc(int x) { return original_of_jcc(x) + 100; }
 
 int run_cases() {
   CodePage page;
+
   // mov eax, 42 ; ret
   constexpr std::array<std::uint8_t, 6> kReturn42{0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3};
   const std::uint8_t* forty_two = page.add(kReturn42);
+
   // jmp forty_two
   constexpr std::array<std::uint8_t, 5> kJmp{0xE9, 0x00, 0x00, 0x00, 0x00};
   std::uint8_t* stub = page.add(kJmp);
   put_rel32(stub, kJmp.size(), forty_two);
+
   // mov eax, [rip + value] ; ret
   constexpr std::array<std::uint8_t, 7> kRipLoad{0x8B, 0x05, 0x00, 0x00, 0x00, 0x00, 0xC3};
   std::uint8_t* rip_load = page.add(kRipLoad);
   put_rel32(rip_load, 6, page.data(1234));
+
   // test ecx, ecx ; jz zero ; mov eax, 1 ; ret ; zero: xor eax, eax ; ret
   constexpr std::array<std::uint8_t, 13> kJcc{0x85, 0xC9, 0x74, 0x06, 0xB8, 0x01, 0x00,
                                               0x00, 0x00, 0xC3, 0x31, 0xC0, 0xC3};
   std::uint8_t* jcc = page.add(kJcc);
+
   // vzeroupper ; mov eax, 5 ; ret
   constexpr std::array<std::uint8_t, 9> kVex{0xC5, 0xF8, 0x77, 0xB8, 0x05, 0x00, 0x00, 0x00, 0xC3};
   std::uint8_t* vex = page.add(kVex);
+
   // lea eax, [rcx + 1] ; ret -- 4 bytes, shorter than the 5-byte jump
   constexpr std::array<std::uint8_t, 4> kPlusOne{0x8D, 0x41, 0x01, 0xC3};
   // lea eax, [rcx + 2] ; ret
@@ -135,9 +142,11 @@ int run_cases() {
   std::uint8_t* crowded = page.add(kPlusOne);
   std::uint8_t* neighbour = page.add(kPlusTwo, true);
   std::uint8_t* padded = page.add(kPlusOne);
+
   // mov eax, ecx ; add eax, 1 ; ret
   constexpr std::array<std::uint8_t, 6> kBusy{0x89, 0xC8, 0x83, 0xC0, 0x01, 0xC3};
   std::uint8_t* busy = page.add(kBusy);
+
   page.publish();
 
   auto* detour = reinterpret_cast<void*>(&detour_seven);
@@ -216,16 +225,19 @@ int run_cases() {
         }
       });
     }
+
     for (int cycle = 0; cycle < 200; ++cycle) {
       auto original = hooks.add(busy, detour);
       EXPECT(original.has_value());
       if (!original) break;
       EXPECT(hooks.remove(busy));
     }
+
     EXPECT(hooks.add(busy, detour).has_value());  // installed when the mod is unloaded
     const auto cleared = hooks.clear();
     stop = true;
     for (auto& caller : callers) caller.join();
+
     EXPECT(cleared.removed == 1);
     EXPECT(cleared.stuck.empty());
     EXPECT(hooks.size() == 0);

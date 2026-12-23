@@ -46,6 +46,7 @@ SaveBinding save_after(const std::vector<int64_t>& list, int64_t n) {
   b.seed = "1";
   b.slot = 1;
   b.slot_name = "P";
+
   auto items = packet(0, list);
   for (int64_t i = 0; i < n; ++i)
     b.fingerprint =
@@ -61,6 +62,7 @@ TEST_CASE("ledger_index_zero_replaces_the_list") {
   l.on_connected();
   l.on_received(0, packet(0, {1, 2, 3}));
   CHECK(l.items().size() == 3);
+
   l.on_received(0, packet(0, {7, 8}));
   REQUIRE(l.items().size() == 2);
   CHECK(l.items()[0].item == 7);
@@ -70,6 +72,7 @@ TEST_CASE("ledger_appends_and_skips_overlap") {
   ItemLedger l;
   l.on_connected();
   l.on_received(0, packet(0, {1, 2}));
+
   CHECK(l.on_received(2, packet(2, {3})) == ItemLedger::Result::Applied);
   CHECK(l.on_received(1, packet(1, {2, 3, 4})) == ItemLedger::Result::Applied);
   CHECK((l.items().size() == 4 && l.items()[3].item == 4 && l.items()[3].index == 3));
@@ -78,6 +81,7 @@ TEST_CASE("ledger_appends_and_skips_overlap") {
 TEST_CASE("ledger_gap_needs_sync") {
   ItemLedger l;
   CHECK(l.on_received(3, packet(3, {1})) == ItemLedger::Result::NeedSync);  // list not known
+
   l.on_connected();
   l.on_received(0, packet(0, {1}));
   CHECK(l.on_received(5, packet(5, {9})) == ItemLedger::Result::NeedSync);
@@ -98,9 +102,11 @@ TEST_CASE("tracker_replays_from_applied_count") {
 
   auto fresh = connected(save_after(list, 0), list);
   CHECK(fresh.take(10).items.size() == 4);  // a new save gets everything
+
   auto later = connected(save_after(list, 3), list);
   auto b = later.take(10);
   CHECK((b.items.size() == 1 && b.items[0].index == 3 && b.mode == ItemBatch::Mode::CatchUp));
+
   auto older = connected(save_after(list, 1), list);
   CHECK(older.take(10).items.size() == 3);  // an older save gets more again
 }
@@ -126,12 +132,15 @@ TEST_CASE("tracker_detects_shorter_and_different_lists") {
 TEST_CASE("tracker_batches_stop_where_catch_up_ends") {
   auto t = connected(save_after({}, 0), {1, 2, 3});
   t.on_received(3, packet(3, {4, 5}));  // live
+
   CHECK(t.mark_applied(0));
   auto b = t.take(100);
   CHECK((b.mode == ItemBatch::Mode::CatchUp && b.items.size() == 2 && b.remaining == 2));
+
   CHECK((t.mark_applied(1) && t.mark_applied(2)));
   b = t.take(100);
   CHECK((b.mode == ItemBatch::Mode::Live && b.items.size() == 2 && b.remaining == 0));
+
   t.load(t.binding());  // a save was loaded: all of it is backlog now
   CHECK(t.take(100).mode == ItemBatch::Mode::CatchUp);
 }
@@ -166,6 +175,7 @@ TEST_CASE("tracker_held_item_doesnt_block_later_ones") {
     }
     ++ticks;
   }
+
   CHECK(t.binding().applied_count == total);
   CHECK(order.size() == static_cast<size_t>(total) - first.items.size());
   bool in_order = true;
@@ -190,6 +200,7 @@ TEST_CASE("tracker_retries_held_items_next_session") {
   CHECK(t.mark_held(0, HoldKind::Unsupported, "unknown item"));
   CHECK((t.mark_applied(1) && t.mark_applied(2)));
   CHECK(t.take(10).items.empty());  // held, not due: nothing to offer
+
   // still held when retried and failing again: its reason is updated, not duplicated
   t.retry_held();
   CHECK(t.mark_held(0, HoldKind::Temporary, "still no room"));
@@ -200,6 +211,7 @@ TEST_CASE("tracker_retries_held_items_next_session") {
   REQUIRE(saved);
   REQUIRE(saved->held.size() == 1);
   CHECK(saved->held[0].reason == "still no room");
+
   ItemTracker next = connected(*saved, {1, 2, 3, 4});
   auto b = next.take(10);
   CHECK((b.mode == ItemBatch::Mode::Retry && b.items.size() == 1 && b.items[0].item == 1));
@@ -213,6 +225,7 @@ TEST_CASE("tracker_crash_mid_batch_replays_from_the_save") {
   auto saved = save_after(list, 500);
   auto t = connected(saved, list);
   for (int64_t i = 500; i < 700; ++i) t.mark_applied(i);
+
   // crash: nothing was saved, the save still says 500
   auto again = connected(saved, list);
   CHECK(again.take(64).items.front().index == 500);
@@ -228,6 +241,7 @@ TEST_CASE("binding_round_trips") {
   b.fingerprint = 0xfedcba9876543210ULL;
   b.held = {{.index = 3, .kind = HoldKind::Temporary, .reason = "no room: 100%"},
             {.index = 77, .kind = HoldKind::Unsupported, .reason = ""}};
+
   auto back = SaveBinding::decode(b.encode());
   REQUIRE(back);
   CHECK((back->save_id == b.save_id && back->seed == b.seed && back->slot == 2 &&
@@ -244,6 +258,7 @@ TEST_CASE("binding_round_trips") {
 
   auto fresh = SaveBinding::decode(SaveBinding::create().encode());
   CHECK((fresh && !fresh->bound() && fresh->applied_count == 0 && !fresh->save_id.empty()));
+
   CHECK(!SaveBinding::decode("nonsense"));
   CHECK(
       !SaveBinding::decode("archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 held 1 5:t:- "
@@ -257,6 +272,7 @@ TEST_CASE("binding_round_trips") {
   p.seed = "1";
   p.slot = 1;
   p.pickups = {{.player = 1, .location = 500, .item = 9}, {.player = 4, .location = -7, .item = 3}};
+
   auto pb = SaveBinding::decode(p.encode());
   REQUIRE(pb);
   CHECK((pb->pickups.size() == 2 && pb->pickups[1].player == 4 && pb->pickups[1].location == -7 &&
@@ -280,15 +296,18 @@ TEST_CASE("pickup_is_granted_once_and_the_server_entry_is_absorbed") {
   CHECK(t.found(500, 9, 1, 1));
   CHECK(!t.found(500, 9, 1, 1));  // already offered
   CHECK(t.pending() == 1);
+
   auto b = t.take(10);
   CHECK((b.mode == ItemBatch::Mode::Found && b.items.size() == 1 && b.items[0].index == -1 &&
          b.items[0].item == 9 && b.items[0].location == 500 && b.items[0].flags == 1));
+
   CHECK((t.mark_found(500) && !t.mark_found(500)));
   CHECK(t.binding().pickups.size() == 1);
   CHECK(!t.found(500, 9, 1, 0));  // in the save's list: never granted twice
 
   std::vector<Item> entry{own(2, 9, 500)};
   t.on_received(2, entry);
+
   CHECK(t.take(10).items.empty());  // applied silently: no new item
   CHECK((t.binding().applied_count == 3 && t.binding().received(2) && t.binding().pickups.empty()));
   auto absorbed = t.take_absorbed();
@@ -322,12 +341,14 @@ TEST_CASE("pickup_only_for_this_exact_slot_and_a_bound_save_with_a_list") {
 TEST_CASE("pickup_not_granted_when_the_save_has_the_server_entry") {
   std::vector<Item> list = packet(0, {1});
   list.push_back(own(1, 9, 500));
+
   ItemTracker t;
   auto b = save_after({1}, 1);
   b.fingerprint = gml::archipelago::fingerprint_step(b.fingerprint, list[1]);
   b.applied_count = 2;
   t.load(b);
   t.use_cached_list(list);
+
   CHECK(!t.found(500, 9, 1, 0));
   CHECK(t.found(501, 9, 1, 0));
 }
@@ -336,10 +357,12 @@ TEST_CASE("pickup_offline_with_the_cached_list") {
   ItemTracker t;
   t.load(save_after({1, 2, 3}, 2));
   t.use_cached_list(packet(0, {1, 2, 3}));
+
   CHECK(t.found(500, 9, 1, 0));
   auto b = t.take(10);
   CHECK((b.mode == ItemBatch::Mode::Found && b.items.size() == 1));  // the cached entry 2 waits
   CHECK(t.mark_found(500));
+
   CHECK((t.take(10).items.empty() && t.pending() == 0));
   CHECK(!t.mark_applied(2));  // a cached list isn't live
   CHECK(t.binding().applied_count == 2);
@@ -349,6 +372,7 @@ TEST_CASE("pickup_offline_with_the_cached_list") {
   std::vector<Item> list = packet(0, {1, 2, 3});
   list.push_back(own(3, 9, 500));
   t.on_received(0, list);
+
   b = t.take(10);
   CHECK((b.mode == ItemBatch::Mode::CatchUp && b.items.size() == 1 && b.items[0].index == 2));
   CHECK(t.mark_applied(2));
@@ -359,8 +383,10 @@ TEST_CASE("pickup_offline_with_the_cached_list") {
 TEST_CASE("pickup_found_but_not_granted_gives_way_to_the_server_entry") {
   auto t = connected(save_after({1}, 1), {1});
   CHECK(t.found(500, 9, 1, 0));
+
   std::vector<Item> entry{own(1, 9, 500)};
   t.on_received(1, entry);  // the server was quicker than the game
+
   auto b = t.take(10);
   CHECK((b.mode == ItemBatch::Mode::Live && b.items.size() == 1 && b.items[0].index == 1));
   CHECK(!t.mark_found(500));
@@ -372,8 +398,10 @@ TEST_CASE("pickup_with_another_item_on_the_server_grants_both_and_warns") {
   CHECK(t.found(500, 9, 1, 0));
   t.take(10);
   CHECK(t.mark_found(500));
+
   std::vector<Item> entry{own(1, 8, 500)};
   t.on_received(1, entry);
+
   auto b = t.take(10);
   CHECK((b.items.size() == 1 && b.items[0].item == 8));  // never dropped
   CHECK((t.take_warnings().size() == 1 && t.take_absorbed().empty()));
@@ -388,13 +416,16 @@ TEST_CASE("pickup_entry_inside_a_batch_is_absorbed_in_order") {
   list.push_back(own(2, 9, 500));
   auto more = packet(3, {3});
   list.insert(list.end(), more.begin(), more.end());
+
   ItemTracker t;
   t.load(saved);
   t.on_connected();
   t.on_received(0, list);
+
   auto b = t.take(100);
   CHECK((b.items.size() == 1 && b.items[0].index == 1));  // stops before the pickup's entry
   CHECK(t.mark_applied(1));
+
   b = t.take(100);
   CHECK((b.items.size() == 1 && b.items[0].index == 3));
   CHECK((t.binding().applied_count == 3 && t.binding().pickups.empty()));
@@ -405,10 +436,12 @@ TEST_CASE("pickup_rollback_to_an_older_save_gets_the_item_again") {
   // The older save has neither the grant nor the pickup record: the server's entry is a new item.
   std::vector<Item> list = packet(0, {1});
   list.push_back(own(1, 9, 500));
+
   ItemTracker t;
   t.load(save_after({1}, 1));
   t.on_connected();
   t.on_received(0, list);
+
   auto b = t.take(10);
   CHECK((b.items.size() == 1 && b.items[0].item == 9));
   CHECK(t.take_absorbed().empty());
@@ -420,6 +453,7 @@ TEST_CASE("pickup_whose_log_line_was_deleted_stays_recorded") {
   CHECK(t.found(500, 9, 1, 0));
   t.take(10);
   CHECK(t.mark_found(500));
+
   auto saved = SaveBinding::decode(t.binding().encode());
   auto again = connected(*saved, {1});
   CHECK(!again.found(500, 9, 1, 0));
@@ -466,6 +500,7 @@ TEST_CASE("resync_matches_by_identity_with_duplicates") {
   // new item came.
   std::vector<Item> server{entry(0, 5, -2, 0),  entry(1, 5, -2, 0),  entry(2, 7, 101, 3),
                            entry(3, 9, 200, 1), entry(4, 7, 100, 2), entry(5, 8, 300, 2)};
+
   auto plan = plan_resync(save, old, server);
   auto& p = plan.preview;
   CHECK(p.status == ResyncPreview::Status::Available);
@@ -481,8 +516,10 @@ TEST_CASE("resync_matches_by_identity_with_duplicates") {
   t.on_connected();
   t.on_received(0, server);
   CHECK(t.rolled_back());
+
   t.load(plan.binding);
   CHECK(!t.rolled_back());
+
   auto b = t.take(10);
   CHECK((b.mode == ItemBatch::Mode::Retry && b.items.size() == 1 && b.items[0].item == 8));
   CHECK((t.mark_applied(5) && t.pending() == 0 && t.binding().held.empty()));
@@ -493,6 +530,7 @@ TEST_CASE("resync_reports_starting_inventory_differences_without_guessing") {
   auto save = applied_all(old);
   // One starting item fewer, an admin /send of item 6, and the real item.
   std::vector<Item> server{entry(0, 5, -2, 0), entry(1, 6, -1, 0), entry(2, 7, 100, 2)};
+
   auto plan = plan_resync(save, old, server);
   auto& p = plan.preview;
   CHECK(p.status == ResyncPreview::Status::Available);
@@ -507,6 +545,7 @@ TEST_CASE("resync_keeps_items_the_server_doesnt_have_yet") {
   std::vector<Item> old{entry(0, 7, 100, 2), entry(1, 9, 200, 1)};
   auto save = applied_all(old);
   std::vector<Item> server{entry(0, 7, 100, 2)};  // 9@200 not re-sent yet
+
   auto plan = plan_resync(save, old, server);
   CHECK((plan.preview.kept.size() == 1 && plan.preview.kept[0].location == 200));
   CHECK((plan.binding.pickups.size() == 1 && plan.binding.pickups[0].player == 1 &&
@@ -517,6 +556,7 @@ TEST_CASE("resync_keeps_items_the_server_doesnt_have_yet") {
   t.on_connected();
   t.on_received(0, server);
   t.load(plan.binding);
+
   std::vector<Item> resent{entry(1, 9, 200, 1)};
   t.on_received(1, resent);         // the check is sent again: the server's entry comes
   CHECK(t.take(10).items.empty());  // applied silently, not given twice
@@ -531,10 +571,12 @@ TEST_CASE("resync_gives_held_items_again_with_their_reasons") {
                {.index = 1, .kind = HoldKind::Unsupported, .reason = "unknown item"}};
   std::vector<Item> server{entry(0, 8, 101, 2), entry(1, 7, 100, 2), entry(2, 5, -2, 0),
                            entry(3, 6, 102, 2)};
+
   auto plan = plan_resync(save, old, server);
   auto& p = plan.preview;
   CHECK((p.matched.size() == 1 && p.matched[0].item == 8));
   CHECK((p.to_grant.size() == 3 && p.unmatched.empty()));
+
   const auto& held = plan.binding.held;
   CHECK(held.size() == 3);
   CHECK((held[0].index == 1 && held[0].kind == HoldKind::Unsupported &&
@@ -555,6 +597,7 @@ TEST_CASE("resync_needs_the_old_list") {
   std::vector<Item> old{entry(0, 7, 100, 2), entry(1, 9, 200, 1)};
   auto save = applied_all(old);
   std::vector<Item> server{entry(0, 9, 200, 1)};
+
   CHECK(plan_resync(save, {}, server).preview.status == ResyncPreview::Status::Unavailable);
   std::vector<Item> other{entry(0, 7, 100, 2), entry(1, 9, 201, 1)};  // damaged or another list
   CHECK(plan_resync(save, other, server).preview.status == ResyncPreview::Status::Unavailable);
@@ -597,6 +640,7 @@ TEST_CASE("game_given_item_replaces_a_find_not_granted_yet") {
 TEST_CASE("game_given_item_unknown_matches_whatever_the_server_has") {
   auto t = connected(save_after({1}, 1), {1});
   CHECK(t.given_by_game(500, 0));  // not scouted: the item isn't known
+
   std::vector<Item> entry{own(1, 42, 500)};
   t.on_received(1, entry);
   CHECK((t.take(10).items.empty() && t.binding().applied_count == 2));
@@ -608,6 +652,7 @@ TEST_CASE("game_given_item_while_unbound_is_kept_for_the_slot") {
   t.load(SaveBinding::create());
   CHECK(t.given_by_game(500, 0));
   CHECK((t.binding().pickups.size() == 1 && t.binding().pickups[0].player == -1));
+
   auto back = SaveBinding::decode(t.binding().encode());
   CHECK((back && back->pickups.size() == 1 && back->pickups[0].player == -1));
 }
@@ -615,6 +660,7 @@ TEST_CASE("game_given_item_while_unbound_is_kept_for_the_slot") {
 TEST_CASE("game_given_item_the_save_already_has_is_not_recorded") {
   auto list = packet(0, {1});
   list.push_back(own(1, 9, 500));
+
   ItemTracker t;
   SaveBinding b = SaveBinding::create();
   b.seed = "1";
@@ -624,5 +670,6 @@ TEST_CASE("game_given_item_the_save_already_has_is_not_recorded") {
   t.load(b);
   t.on_connected();
   t.on_received(0, list);
+
   CHECK((!t.given_by_game(500, 9) && t.binding().pickups.empty()));
 }

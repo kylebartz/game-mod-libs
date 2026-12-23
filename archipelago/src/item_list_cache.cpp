@@ -59,11 +59,13 @@ ItemListCache::Parsed ItemListCache::parse(std::string_view input, std::string_v
     out.torn_at = static_cast<size_t>(lines.back().data() - input.data());
     lines.pop_back();  // a torn last line is ignored, as in the check log
   }
+
   if (lines.size() < 2 ||
       text::split_words(lines[0]) != std::vector<std::string_view>{kMagic, "1"}) {
     out.error = "not an item list cache";
     return out;
   }
+
   auto head = text::split_words(lines[1]);
   int file_slot = -1;
   if (head.size() != 4 || head[0] != "seed" || text::decode(head[1]) != std::string(seed) ||
@@ -71,6 +73,7 @@ ItemListCache::Parsed ItemListCache::parse(std::string_view input, std::string_v
     out.error = "not the item list cache of this seed and slot";
     return out;
   }
+
   out.header_ok = true;
   for (size_t i = 2; i < lines.size(); ++i) {
     auto w = text::split_words(lines[i]);
@@ -96,17 +99,20 @@ void ItemListCache::open(const fs::path& dir, std::string_view seed, int slot) {
   slot_ = slot;
   path_ = dir / file_name(seed, slot);
   open_ = true;
+
   std::error_code ec;
   fs::create_directories(dir, ec);
   if (!fs::exists(path_, ec)) {
     start();
     return;
   }
+
   auto content = text::read_file(path_);
   if (!content) {
     warnings_.push_back("can't read " + path_.string() + "; the item list is not cached");
     return;
   }
+
   auto parsed = parse(*content, seed, slot);
   if (!parsed.header_ok || parsed.damaged) {
     warnings_.push_back(path_.filename().string() + ": " + parsed.error +
@@ -114,6 +120,7 @@ void ItemListCache::open(const fs::path& dir, std::string_view seed, int slot) {
     if (archive()) start();
     return;
   }
+
   if (parsed.torn_at != std::string_view::npos) {
     fs::resize_file(path_, parsed.torn_at, ec);  // cut the torn line, so appends stay clean
     if (ec) {
@@ -122,12 +129,14 @@ void ItemListCache::open(const fs::path& dir, std::string_view seed, int slot) {
       return;
     }
   }
+
   items_ = std::move(parsed.items);
   writable_ = true;
 }
 
 void ItemListCache::update(std::span<const Item> server) {
   if (!open_ || !writable_) return;
+
   size_t const common = std::min(items_.size(), server.size());
   for (size_t k = 0; k < common; ++k) {
     if (same(items_[k], server[k])) continue;
@@ -137,6 +146,7 @@ void ItemListCache::update(std::span<const Item> server) {
     if (!archive() || !start()) return;
     break;
   }
+
   if (server.size() > items_.size()) append(server.subspan(items_.size()));
 }
 
@@ -172,6 +182,7 @@ bool ItemListCache::append(std::span<const Item> items) {
     lines += format_entry(e);
     items_.push_back(e);
   }
+
   auto* f = text::open_file(path_, "ab");
   if ((f == nullptr) || !text::write_all(f, lines)) {
     warnings_.push_back("can't append to " + path_.string() + "; the item list is not cached");
@@ -202,10 +213,13 @@ std::vector<std::vector<Item>> ItemListCache::load_all(const fs::path& dir, std:
     if (parsed.header_ok) out.push_back(std::move(parsed.items));
     return true;
   };
+
   add(dir / file_name(seed, slot));
+
   // old-<n> files in order of n, gaps allowed
   std::string prefix = old_file_name(seed, slot, 0);
   prefix.resize(prefix.size() - 5);  // "...old-"
+
   std::vector<std::pair<int, fs::path>> old;
   std::error_code ec;
   for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -217,6 +231,7 @@ std::vector<std::vector<Item>> ItemListCache::load_all(const fs::path& dir, std:
       old.emplace_back(n, it->path());
     }
   }
+
   std::ranges::sort(old);
   for (const auto& [n, path] : old) add(path);
   return out;

@@ -116,6 +116,7 @@ std::string default_ca_file() {
   for (const char* env : {"SSL_CERT_FILE", "NIX_SSL_CERT_FILE"}) {
     if (const char* v = std::getenv(env); v && *v) return v;
   }
+
   for (const char* path : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
                            "/etc/ssl/cert.pem"}) {
     std::error_code ec;
@@ -200,13 +201,16 @@ struct Session::Impl {
         impl->forget_names(game);  // a stale package's names would be wrong
         return false;
       }
+
       data = std::move(*j);
       impl->learn_names(game, data);
       return true;
     }
     bool save(const std::string& game, const json& data) override {
       impl->learn_names(game, data);
+
       if (impl->cfg.data_package_dir.empty()) return true;
+
       std::error_code ec;
       std::filesystem::create_directories(impl->cfg.data_package_dir, ec);
       std::string error;
@@ -239,6 +243,7 @@ struct Session::Impl {
         if (id.is_number_integer()) (*to)[id.get<int64_t>()] = name;
       }
     }
+
     {
       std::scoped_lock const lock(m);
       names[game] = std::move(n);
@@ -275,11 +280,13 @@ struct Session::Impl {
     if (!package_games.empty()) {
       frame.emplace_back(event::DataPackage{std::exchange(package_games, {})});
     }
+
     auto events = std::exchange(frame, {});
     std::vector<SessionEvent> keep;
     for (auto& e : events) {
       if (!hooks.event || hooks.event(e)) keep.push_back(std::move(e));
     }
+
     if (keep.empty()) return;
     std::scoped_lock const lock(m);
     for (auto& e : keep) queue.push_back(std::move(e));
@@ -303,6 +310,7 @@ struct Session::Impl {
     detail::ap_log_sink() = [this](const std::string& text) {
       log(Level::Info, "apclientpp: " + text);
     };
+
     flush();
     for (;;) {
       std::deque<std::function<void()>> todo;
@@ -314,12 +322,14 @@ struct Session::Impl {
         woken = false;
         todo.swap(commands);
       }
+
       for (auto& f : todo) run_command(f);
       if (ap) ap->poll();
       flush();
       if (hooks.tick) hooks.tick();
       flush();
     }
+
     ap = nullptr;
   }
 
@@ -346,6 +356,7 @@ struct Session::Impl {
     slot_connected = false;
     set_state(ConnectionState::Disconnected);
     if (!want_connection || server.empty()) return;
+
     try {
       ap = std::make_unique<APClient>(cfg.uuid, cfg.game, server, cfg.ca_file, &store,
                                       false);  // data packages only when asked for
@@ -353,6 +364,7 @@ struct Session::Impl {
       log(Level::Error, std::string("can't connect: ") + e.what());
       return;
     }
+
     ap->set_receive_own_locations(true);  // "checked" means the server has it
     ap->set_socket_connected_handler([this] { set_state(ConnectionState::Connecting); });
     ap->set_socket_error_handler([this](const std::string& error) {
@@ -366,6 +378,7 @@ struct Session::Impl {
       }
       if (was) frame.emplace_back(event::Disconnected{});
     });
+
     ap->set_room_info_handler([this] {
       frame.emplace_back(
           event::RoomInfo{.seed = ap->get_seed(), .games = {}, .password = ap->has_password()});
@@ -376,6 +389,7 @@ struct Session::Impl {
       frame.emplace_back(event::Refused{{errors.begin(), errors.end()}});
     });
     ap->set_slot_connected_handler([this](const json& slot_data) { on_slot_connected(slot_data); });
+
     ap->set_items_received_handler([this](const std::list<APClient::NetworkItem>& received) {
       if (received.empty()) return;
       event::ItemsReceived e;
@@ -426,11 +440,13 @@ struct Session::Impl {
     std::optional<std::string> name = slot_name;
     if (hooks.slot) name = hooks.slot(ap->get_seed());
     if (!name) return;
+
     std::list<std::string> t;
     {
       std::scoped_lock const lock(m);
       t = to_list(tags);
     }
+
     APClient::Version const version{
         .ma = cfg.client_version[0], .mi = cfg.client_version[1], .build = cfg.client_version[2]};
     ap->ConnectSlot(*name, password, cfg.items_handling, t, version);
@@ -448,6 +464,7 @@ struct Session::Impl {
         players[p.slot] = {p.alias, ap->get_player_game(p.slot)};
         last = std::max(last, p.slot);
       }
+
       // Item-link groups come after the players; apclientpp only tells their games.
       for (int s = last + 1, misses = 0; misses < 64; ++s) {
         const auto& game = ap->get_player_game(s);
@@ -459,6 +476,7 @@ struct Session::Impl {
         players[s] = {std::string(), game};
       }
     }
+
     auto checked = ap->get_checked_locations();
     auto missing = ap->get_missing_locations();
     frame.emplace_back(event::Connected{.team = ap->get_team_number(),
@@ -488,6 +506,7 @@ struct Session::Impl {
                            .hint_status = n.value("hint_status", 0U)});
       }
     }
+
     if (auto it = command.find("receiving"); it != command.end()) e.receiving = it->get<int>();
     if (auto it = command.find("item"); it != command.end()) {
       e.item = Item{.index = -1,
@@ -506,6 +525,7 @@ struct Session::Impl {
     if (auto it = command.find("tags"); it != command.end()) {
       e.tags = it->get<std::vector<std::string>>();
     }
+
     frame.emplace_back(std::move(e));
   }
 

@@ -41,6 +41,7 @@ Server::~Server() {
 bool Server::listen() {
   server_ = std::make_unique<ix::WebSocketServer>(port_, "127.0.0.1");
   server_->disablePerMessageDeflate();  // keeps frames simple; the client copes either way
+
   server_->setOnClientMessageCallback([this](const std::shared_ptr<ix::ConnectionState>&,
                                              ix::WebSocket& ws,
                                              const ix::WebSocketMessagePtr& msg) {
@@ -60,6 +61,7 @@ bool Server::listen() {
       }
     }
   });
+
   auto [ok, error] = server_->listen();
   if (!ok) return false;
   port_ = server_->getPort();
@@ -88,6 +90,7 @@ void Server::give(std::vector<Item> items) {
     i.index = static_cast<int64_t>(room_.items.size());
     room_.items.push_back(i);
   }
+
   auto packet = json::array({received_items(from)});
   for (auto& [ws, c] : open_) c->send(packet);
 }
@@ -104,6 +107,7 @@ void Server::stop() {
     s = std::move(server_);
   }
   if (s) s->stop();  // joins the connection threads, which take the lock
+
   std::scoped_lock const lock(m_);
   for (auto& [ws, c] : open_) c->ws_ = nullptr;
   open_.clear();
@@ -162,6 +166,7 @@ json Server::room_info() const {
     games.push_back(game);
     checksums[game] = "checksum-" + game;
   }
+
   return {{"cmd", "RoomInfo"},
           {"version", version},
           {"generator_version", version},
@@ -181,6 +186,7 @@ void Server::on_open(Conn& c) const { c.send(json::array({room_info()})); }
 void Server::on_text(Conn& c, const std::string& text) {
   auto packet = json::parse(text, nullptr, false);
   if (!packet.is_array()) return;
+
   for (auto command : packet) {
     if (!command.is_object()) continue;
     command["conn"] = c.id;
@@ -198,6 +204,7 @@ void Server::answer(Conn& c, const json& command) {
       c.send(json::array({{{"cmd", "ConnectionRefused"}, {"errors", {"InvalidSlot"}}}}));
       return;
     }
+
     json players = json::array();
     json slot_info = json::object();
     for (const auto& [slot, name] : r.players) {
@@ -212,10 +219,12 @@ void Server::answer(Conn& c, const json& command) {
                                          {"group_members", json::array()},
                                          {"class", "NetworkSlot"}};
     }
+
     json missing = json::array();
     json checked = json::array();
     for (const auto& [id, p] : r.locations)
       (r.checked.contains(id) ? checked : missing).push_back(id);
+
     json const connected = {{"cmd", "Connected"},
                             {"team", r.team},
                             {"slot", r.slot},
@@ -225,6 +234,7 @@ void Server::answer(Conn& c, const json& command) {
                             {"slot_data", json::object()},
                             {"slot_info", slot_info},
                             {"hint_points", 0}};
+
     json reply = json::array({connected});
     if (!r.items.empty()) {
       if (r.split_connected) {
@@ -249,6 +259,7 @@ void Server::answer(Conn& c, const json& command) {
                            .flags = it->second.flags});
       }
     }
+
     json reply = json::array();
     if (std::cmp_greater(r.items.size(), from)) reply.push_back(received_items(from));
     if (!now_checked.empty()) {
@@ -273,6 +284,7 @@ void Server::answer(Conn& c, const json& command) {
     json reply = command;
     reply.erase("conn");
     reply["cmd"] = "Retrieved";
+
     json keys = json::object();
     for (const auto& k : command.value("keys", std::vector<std::string>{})) {
       auto it = r.storage.find(k);
@@ -282,6 +294,7 @@ void Server::answer(Conn& c, const json& command) {
         keys[k] = k.starts_with("_read_hints_") ? json::array() : json();
       }
     }
+
     reply["keys"] = keys;
     c.send(json::array({reply}));
   } else if (cmd == "Set") {
@@ -292,6 +305,7 @@ void Server::answer(Conn& c, const json& command) {
       if (op.value("operation", std::string()) == "replace") value = op.value("value", json());
     }
     r.storage[key] = value;
+
     if (command.value("want_reply", false)) {
       c.send(json::array(
           {{{"cmd", "SetReply"}, {"key", key}, {"value", value}, {"original_value", original}}}));

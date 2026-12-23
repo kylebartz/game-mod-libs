@@ -74,10 +74,12 @@ TEST_CASE("log_appends_and_reloads") {
     CHECK(!log.append_goal("2026-12-21T19:31:00Z", "0.3.0"));
     CHECK(log.take_warnings().empty());
   }
+
   CHECK(read(path) == std::string(kHeader) +
                           "check 5900012 2026-12-21T18:04:11Z 0.3.0\n"
                           "check 5900013 2026-12-21T18:05:00Z 0.3.0\n"
                           "goal 2026-12-21T19:30:00Z 0.3.0\n");
+
   CheckLog again;
   CHECK(again.open(path, kBinding) == CheckLog::OpenResult::Opened);
   CHECK(again.entries().size() == 3);
@@ -91,6 +93,7 @@ TEST_CASE("log_parse_ignores_torn_last_line") {
   auto parsed = CheckLog::parse(std::string(kHeader) +
                                 "check 5900012 2026-12-21T18:04:11Z 0.3.0\n"
                                 "check 59000");
+
   CHECK(parsed.status == ParsedLog::Status::Ok);
   CHECK(parsed.entries.size() == 1);
   CHECK(parsed.warnings.size() == 1);
@@ -111,7 +114,9 @@ TEST_CASE("log_append_after_torn_line_ends_it_first") {
   CheckLog log;
   CHECK(log.open(path, kBinding) == CheckLog::OpenResult::Opened);
   CHECK(log.take_warnings().size() == 1);
+
   log.append_check(5900099, "2026-12-21T18:10:00Z", "0.3.1");
+
   auto parsed = CheckLog::parse(read(path));
   CHECK(parsed.entries.size() == 2);
   CHECK(parsed.entries.back().location == 5900099);
@@ -127,6 +132,7 @@ TEST_CASE("log_version_header") {
   CHECK(CheckLog::parse("check 1 2026-12-21T18:04:11Z 1\n").status ==
         ParsedLog::Status::Unreadable);
   CHECK(CheckLog::parse("archipelago-checks 1\n").status == ParsedLog::Status::Unreadable);
+
   auto ok = CheckLog::parse(kHeader);
   CHECK(ok.status == ParsedLog::Status::Ok);
   CHECK(ok.version == 1);
@@ -139,9 +145,11 @@ TEST_CASE("log_newer_version_is_never_written") {
   std::string const text =
       "archipelago-checks 2\nseed 38274619283746 slot 2 name Player\nnew stuff\n";
   write(path, text);
+
   CheckLog log;
   CHECK(log.open(path, kBinding) == CheckLog::OpenResult::Unreadable);
   CHECK(!log.writable());
+
   log.append_check(5, "2026-12-21T18:04:11Z", "0.3.0");
   CHECK(log.has_check(5));  // kept in memory
   CHECK(read(path) == text);
@@ -153,6 +161,7 @@ TEST_CASE("log_accepts_bom_and_crlf") {
       "\xEF\xBB\xBF"
       "archipelago-checks 1\r\nseed 38274619283746 slot 2 name Player\r\n"
       "check 5900012 2026-12-21T18:04:11Z 0.3.0\r\n");
+
   CHECK(parsed.status == ParsedLog::Status::Ok);
   CHECK(parsed.owner.slot_name == "Player");
   CHECK((parsed.entries.size() == 1 && parsed.entries[0].mod_version == "0.3.0"));
@@ -170,6 +179,7 @@ TEST_CASE("log_skips_malformed_lines_with_line_numbers") {
                                 "check 5900015 2026-12-21T18:04:11Z\n"
                                 "check 5900016 2026-12-21T18:04:11Z \xC3\n"
                                 "check 5900017 2026-12-21T18:04:11Z 0.4.0 extra fields\n");
+
   CHECK(parsed.status == ParsedLog::Status::Ok);
   CHECK(parsed.entries.size() == 2);
   CHECK(parsed.entries[1].location == 5900017);
@@ -185,11 +195,14 @@ TEST_CASE("log_utf16_is_unreadable_and_kept") {
   std::string utf16 = "\xFF\xFE";
   for (char const c : std::string(kHeader)) utf16 += std::string{c, '\0'};
   write(path, utf16);
+
   CheckLog log;
   CHECK(log.open(path, kBinding) == CheckLog::OpenResult::Unreadable);
   CHECK(log.error().find("UTF-16") != std::string::npos);
+
   log.append_check(5, "2026-12-21T18:04:11Z", "0.3.0");
   CHECK(read(path) == utf16);
+
   // NUL bytes without a BOM too
   CHECK(CheckLog::parse(std::string_view("archipelago-checks 1\0\n", 22)).status ==
         ParsedLog::Status::Unreadable);
@@ -210,10 +223,13 @@ TEST_CASE("log_escapes_names_and_seeds") {
   CHECK(header ==
         "archipelago-checks 1\nseed seed%20with%20space slot 3 name Name 100%25 "
         "\"odd\" \xC3\x84\n");
+
   auto parsed = CheckLog::parse(header);
   CHECK((parsed.owner.seed == b.seed && parsed.owner.slot_name == b.slot_name));
+
   LogOwner const edge{.seed = "1", .slot = 1, .slot_name = " spaced ", .save_id = {}};
   CHECK(CheckLog::parse(CheckLog::format_header(edge)).owner.slot_name == " spaced ");
+
   CHECK(CheckLog::slot_file_name("38274619283746", 2) == "slot-38274619283746-2.checks");
   CHECK(CheckLog::slot_file_name("a/b:c", 1) == "slot-a%2Fb%3Ac-1.checks");
   CHECK(CheckLog::unbound_file_name("0123abcd") == "unbound-0123abcd.checks");
@@ -225,12 +241,15 @@ TEST_CASE("log_restores_checks_when_overwritten_by_an_older_copy") {
   CheckLog log;
   log.open(path, kBinding);
   log.append_check(1, "2026-12-21T18:00:01Z", "0.3.0");
+
   std::string const older = read(path);  // an editor opened it here
   log.append_check(2, "2026-12-21T18:00:02Z", "0.3.0");
   // ... and saves its older copy with a note added by hand
   write(path, older + "# my note\nsomething unknown\n");
   touch_later(path);
+
   log.append_check(3, "2026-12-21T18:00:03Z", "0.3.0");
+
   auto warnings = log.take_warnings();
   CHECK((warnings.size() == 1 && warnings[0].find("changed outside") != std::string::npos));
   auto text = read(path);
@@ -239,6 +258,7 @@ TEST_CASE("log_restores_checks_when_overwritten_by_an_older_copy") {
   CHECK(parsed.entries.size() == 3);
   CHECK(log.checks() == (std::vector<int64_t>{1, 2, 3}));
   CHECK(!fs::exists(path.string() + ".tmp"));
+
   // and appends continue normally afterwards
   log.append_check(4, "2026-12-21T18:00:04Z", "0.3.0");
   CHECK(log.take_warnings().empty());
@@ -251,9 +271,12 @@ TEST_CASE("log_restores_removed_lines_and_takes_added_ones") {
   log.open(path, kBinding);
   log.append_check(1, "2026-12-21T18:00:01Z", "0.3.0");
   log.append_check(2, "2026-12-21T18:00:02Z", "0.3.0");
+
   write(path, std::string(kHeader) + "check 7 2026-12-21T18:00:07Z 0.2.0\n");  // 1, 2 removed
   touch_later(path);
+
   log.append_goal("2026-12-21T18:00:09Z", "0.3.0");
+
   CHECK(log.has_check(7));
   auto parsed = CheckLog::parse(read(path));
   CHECK(parsed.entries.size() == 4);
@@ -265,8 +288,10 @@ TEST_CASE("log_recreates_a_deleted_file") {
   CheckLog log;
   log.open(path, kBinding);
   log.append_check(1, "2026-12-21T18:00:01Z", "0.3.0");
+
   fs::remove(path);
   log.append_check(2, "2026-12-21T18:00:02Z", "0.3.0");
+
   CHECK(read(path) == std::string(kHeader) +
                           "check 1 2026-12-21T18:00:01Z 0.3.0\n"
                           "check 2 2026-12-21T18:00:02Z 0.3.0\n");
@@ -276,9 +301,12 @@ TEST_CASE("log_stops_writing_when_changed_to_unreadable") {
   auto path = temp_file("checks.txt");
   CheckLog log;
   log.open(path, kBinding);
+
   write(path, "not a check log\n");
   touch_later(path);
+
   log.append_check(1, "2026-12-21T18:00:01Z", "0.3.0");
+
   CHECK(read(path) == "not a check log\n");
   CHECK((!log.writable() && log.has_check(1)));
 }
@@ -299,11 +327,13 @@ TEST_CASE("log_records_confirmations_once") {
     CHECK(log.append_confirmed(server, "2026-12-21T18:00:05Z") == 2);
     CHECK(log.append_confirmed(server, "2026-12-21T18:00:06Z") == 0);
   }
+
   CHECK(read(path) == std::string(kHeader) +
                           "check 1 2026-12-21T18:00:01Z 0.3.0\n"
                           "check 2 2026-12-21T18:00:02Z 0.3.0\n"
                           "confirmed 1 2026-12-21T18:00:05Z\n"
                           "confirmed 2 2026-12-21T18:00:05Z\n");
+
   CheckLog again;
   again.open(path, kBinding);
   CHECK((again.confirmed(1) && again.confirmed(2) && !again.confirmed(99)));
@@ -319,6 +349,7 @@ TEST_CASE("log_unbound_header_and_merge") {
   unbound.append_check(5, "2026-12-21T18:00:01Z", "0.3.0");
   unbound.append_check(6, "2026-12-21T18:00:02Z", "0.3.0");
   unbound.append_goal("2026-12-21T18:00:03Z", "0.3.0");
+
   CHECK(read(unbound.path()) ==
         "archipelago-checks 1\nsave 0123abcd\n"
         "check 5 2026-12-21T18:00:01Z 0.3.0\ncheck 6 2026-12-21T18:00:02Z 0.3.0\n"
@@ -332,7 +363,8 @@ TEST_CASE("log_unbound_header_and_merge") {
   CheckLog slot;
   slot.open(dir / "slot.checks", kBinding);
   slot.append_check(6, "2026-12-21T17:00:00Z", "0.2.0");  // already in the slot's log
-  CHECK(slot.merge_from(unbound) == 2);                   // 5 and the goal
+
+  CHECK(slot.merge_from(unbound) == 2);  // 5 and the goal
   CHECK((slot.checks() == (std::vector<int64_t>{6, 5}) && slot.has_goal()));
   auto parsed = CheckLog::parse(read(slot.path()));
   CHECK(parsed.entries.size() == 3);
@@ -345,10 +377,12 @@ TEST_CASE("log_keeps_failed_writes_and_retries_them") {
   CHECK(log.open(path, kBinding) == CheckLog::OpenResult::Created);
   log.take_warnings();
   CHECK(log.append_check(1, "2026-12-21T18:00:00Z", "t"));
+
   // the file can't be written (read-only stands in for a lock held by another program)
   fs::permissions(path, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read);
   bool const locked =
       !std::ofstream(path, std::ios::app);  // root can write anyway: skip the test then
+
   if (locked) {
     CHECK(log.append_check(2, "2026-12-21T18:00:01Z", "t"));
     CHECK(log.append_check(3, "2026-12-21T18:00:02Z", "t"));
@@ -356,9 +390,11 @@ TEST_CASE("log_keeps_failed_writes_and_retries_them") {
     CHECK(log.take_warnings().size() == 1);  // said once, not per entry
     CHECK((!log.retry_writes() && log.take_warnings().empty()));
   }
+
   fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
   CHECK((log.retry_writes() && log.unwritten() == 0));
   if (locked) CHECK(log.take_warnings().size() == 1);  // "wrote 2 entries that were waiting"
+
   auto parsed = CheckLog::parse(read(path));
   CHECK((parsed.entries.size() == 3 && parsed.entries[2].location == 3));
   CHECK((log.append_check(4, "2026-12-21T18:00:03Z", "t") && log.unwritten() == 0));

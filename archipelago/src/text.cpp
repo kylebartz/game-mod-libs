@@ -90,6 +90,7 @@ std::vector<std::string_view> split_lines(std::string_view text, bool& ends_with
   std::vector<std::string_view> lines;
   ends_with_newline = true;
   size_t start = 0;
+
   while (start < text.size()) {
     size_t const end = text.find('\n', start);
     if (end == std::string_view::npos) {
@@ -100,6 +101,7 @@ std::vector<std::string_view> split_lines(std::string_view text, bool& ends_with
     lines.push_back(text.substr(start, end - start));
     start = end + 1;
   }
+
   for (auto& line : lines) {
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
   }
@@ -144,6 +146,7 @@ std::string now_utc() {
 #else
   gmtime_r(&t, &tm);
 #endif
+
   std::array<char, 32> buf{};
   std::strftime(buf.data(), buf.size(), "%Y-%m-%dT%H:%M:%SZ", &tm);
   return buf.data();
@@ -199,6 +202,7 @@ bool replace_file(const fs::path& path, std::string_view data, std::string& erro
     error = "can't write " + tmp.string();
     return false;
   }
+
   std::error_code ec;
   fs::rename(tmp, path, ec);
   if (ec) {

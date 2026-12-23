@@ -48,6 +48,7 @@ constexpr const char* kHintsMarker = "gml_archipelago_hints";
 struct Client::Impl {
   explicit Impl(Config c) : cfg(std::move(c)) {
     if (cfg.cache_dir.empty()) cfg.cache_dir = cfg.check_log_dir;
+
     SessionConfig sc;
     sc.game = cfg.game;
     sc.uuid = cfg.uuid;
@@ -55,10 +56,12 @@ struct Client::Impl {
     sc.items_handling = 0b111;  // every item from the server: identity, replay and rollback need it
     sc.ca_file = cfg.ca_file;
     sc.data_package_dir = cfg.cache_dir;
+
     Session::Hooks hooks;
     hooks.event = [this](SessionEvent& e) { return on_event(e); };
     hooks.slot = [this](const std::string& seed) { return slot_for(seed); };
     hooks.tick = [this] { tick(); };
+
     std::scoped_lock const lock(m);  // the hooks wait for `session`
     session.reset(new Session(std::move(sc), std::move(hooks)));
   }
@@ -135,11 +138,13 @@ struct Client::Impl {
 
   void open_log(const LogOwner& owner) {
     if (log.is_open() && log.owner().same_owner(owner)) return;  // keeps what it remembers
+
     if (cfg.check_log_dir.empty()) {
       log_event(Level::Error, "Config::check_log_dir is not set; checks are not saved");
       log = CheckLog();
       return;
     }
+
     auto name = owner.unbound() ? CheckLog::unbound_file_name(owner.save_id)
                                 : CheckLog::slot_file_name(owner.seed, owner.slot);
     auto result = log.open(cfg.check_log_dir / name, owner);
@@ -155,6 +160,7 @@ struct Client::Impl {
     if (locations_seed == seed && locations_slot == slot) return;
     locations_seed = seed;
     locations_slot = slot;
+
     auto path = cfg.cache_dir / LocationCache::file_name(seed, slot);
     std::error_code ec;
     if (!locations.load(path, seed, slot) && std::filesystem::exists(path, ec)) {
@@ -162,6 +168,7 @@ struct Client::Impl {
                                     " is damaged and is not used; it is rewritten "
                                     "at the next connection");
     }
+
     fill_names();  // names that were missing when it was written, if known by now
   }
 
@@ -181,6 +188,7 @@ struct Client::Impl {
       tracker.use_live_list(session_items);
       return;
     }
+
     const auto& b = binding();
     if (auto items = ItemListCache::load(cfg.cache_dir, b.seed, b.slot)) {
       tracker.use_cached_list(std::move(*items));
@@ -208,6 +216,7 @@ struct Client::Impl {
       p.preview.status = ResyncPreview::Status::NotReady;
       return p;
     }
+
     auto old = old_list();
     return plan_resync(binding(), old ? std::span<const Item>(*old) : std::span<const Item>(),
                        tracker.ledger().items());
@@ -219,6 +228,7 @@ struct Client::Impl {
     std::pair<uint64_t, size_t> const now{session_items.generation(), session_items.items().size()};
     if (now == items_cached) return;
     items_cached = now;
+
     if (!items_cache.is_open()) items_cache.open(cfg.cache_dir, session_seed, session_slot);
     items_cache.update(session_items.items());
     for (auto& w : items_cache.take_warnings()) log_event(Level::Warning, std::move(w));
@@ -257,6 +267,7 @@ struct Client::Impl {
       case Save::Bound:
         break;
     }
+
     if (binding().seed != session_seed) {
       report_mismatch(event::BindingProblem::Kind::SeedMismatch, session_seed, session_slot);
       return false;
@@ -282,6 +293,7 @@ struct Client::Impl {
   void bind() {
     CheckLog const unbound = std::move(log);
     log = CheckLog();
+
     SaveBinding b = binding();
     b.seed = session_seed;
     b.slot = session_slot;
@@ -296,12 +308,15 @@ struct Client::Impl {
       given.push_back(p);
     }
     b.pickups = std::move(given);
+
     tracker.load(b);
     save = Save::Bound;
     mismatch_reported = rollback_reported = false;
+
     open_log(LogOwner{.seed = b.seed, .slot = b.slot, .slot_name = b.slot_name, .save_id = {}});
     size_t const merged = unbound.is_open() ? log.merge_from(unbound) : 0;
     forward_log_warnings();
+
     // The unbound log is renamed, never deleted: it shows which slot its checks went to.
     std::error_code ec;
     if (unbound.is_open() && std::filesystem::exists(unbound.path(), ec)) {
@@ -317,6 +332,7 @@ struct Client::Impl {
                                       " after merging it: " + ec.message());
       }
     }
+
     load_locations(b.seed, b.slot);
     attach_item_list();
     emit(event::SaveBound{.binding = b, .merged_checks = merged});
@@ -333,6 +349,7 @@ struct Client::Impl {
     if (save != Save::Bound) return;
     auto verdict = tracker.verify();
     if (!tracker.ledger().live()) verdict = ItemTracker::Verdict::Unknown;  // a cached list
+
     if (verdict == ItemTracker::Verdict::Shorter || verdict == ItemTracker::Verdict::Different) {
       if (!rollback_reported) {
         rollback_reported = true;
@@ -386,11 +403,13 @@ struct Client::Impl {
   void request_packages() {
     std::set<std::string> games{cfg.game};
     for (const auto& g : locations.games_without_names()) games.insert(g);
+
     std::vector<std::string> fetch;
     for (const auto& g : games) {
       if (!g.empty() && !session->has_data_package(g)) fetch.push_back(g);
     }
     packages_requested = {fetch.begin(), fetch.end()};
+
     if (fetch.empty()) {
       release_confirms();
       return;
@@ -463,23 +482,27 @@ struct Client::Impl {
       announce_items();
       cache_session_items();
     }
+
     if ((log.unwritten() != 0U) && std::chrono::steady_clock::now() >= next_log_retry) {
       next_log_retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
       log.retry_writes();
       forward_log_warnings();
     }
+
     if (rollback_reported && slot_connected && probed_round != resend_round) {
       probed_round = resend_round;
       resync_ready = false;
       session->sync();
       session->get({kProbe}, json{{kProbe, static_cast<int64_t>(probed_round)}}.dump());
     }
+
     send_hints();
   }
 
   // One LocationScouts (create_as_hint 2) for the locations asked for since the last one.
   void send_hints() {
     if (!slot_connected || !hints_known || hints_wanted.empty()) return;
+
     std::vector<int64_t> ids;
     for (auto id : std::exchange(hints_wanted, {})) {
       if (!slot_locations.contains(id)) {
@@ -494,6 +517,7 @@ struct Client::Impl {
       ids.push_back(id);
       hints_requested.insert(id);
     }
+
     if (ids.empty()) return;
     log_event(Level::Info,
               "asking the server to hint " + std::to_string(ids.size()) + " locations");
@@ -507,6 +531,7 @@ struct Client::Impl {
     hints_requested.clear();
     scout_pending = false;
     release_confirms();  // with what is known
+
     bool const was = std::exchange(slot_connected, false);
     if (was) emit(event::Disconnected{});
   }
@@ -520,6 +545,7 @@ struct Client::Impl {
       server_hints.clear();
       mismatch_reported = rollback_reported = false;
     }
+
     session_seed = c.seed;
     session_team = c.team;
     session_slot = c.slot;
@@ -532,15 +558,19 @@ struct Client::Impl {
     slot_locations = {c.checked_locations.begin(), c.checked_locations.end()};
     slot_locations.insert(c.missing_locations.begin(), c.missing_locations.end());
     load_locations(c.seed, c.slot);
+
     bool const reconnect = evaluate_save();
     if (session_matches_save()) tracker.use_live_list(session_items);
     emit(std::move(c));
     frame_dirty = true;
+
     if (reconnect) {
       session->connect_slot();
       return;
     }
+
     send_everything();
+
     // what every location holds (pickup grants and lookups need it), then the hints it has
     names_pending = true;
     scout_pending = true;
@@ -562,6 +592,7 @@ struct Client::Impl {
                          .player_name = session->player_name(i.receiver),
                          .game = game});
     }
+
     load_locations(session_seed, session_slot);
     std::string error;
     if (!locations.merge(std::move(entries), error)) log_event(Level::Warning, error);
@@ -583,10 +614,12 @@ struct Client::Impl {
       hints_known = true;
       return;
     }
+
     if (!packet.is_object() || !packet.contains(kProbe)) {
       emit(std::move(r));  // the mod's own Get
       return;
     }
+
     const auto& probe = packet[kProbe];
     if (!probe.is_number_integer() || probe.get<int64_t>() != static_cast<int64_t>(probed_round) ||
         probed_round != resend_round || resync_ready || !rollback_reported) {
@@ -599,13 +632,16 @@ struct Client::Impl {
   void on_checked(const std::vector<int64_t>& ids) {
     server_checked.insert(ids.begin(), ids.end());
     if (!session_matches_save()) return;
+
     std::vector<int64_t> ours;
     for (auto id : ids) {
       if (log.has_check(id) && !log.confirmed(id)) ours.push_back(id);
     }
     if (ours.empty()) return;
+
     log.append_confirmed(ours, text::now_utc());
     forward_log_warnings();
+
     for (auto id : ours) {
       if (names_pending) {
         deferred_confirms.push_back(id);
@@ -620,6 +656,7 @@ struct Client::Impl {
     bool const sync = session_items.on_received(r.index, r.items) == ItemLedger::Result::NeedSync;
     if (session_matches_save() && tracker.ledger().live()) tracker.on_received(r.index, r.items);
     frame_dirty = true;
+
     if (sync) {
       session->sync();
       send_everything();
@@ -632,9 +669,11 @@ struct Client::Impl {
       session->connect_slot();  // a seed mismatch may have held the slot connection back
       return;
     }
+
     bool const reconnect = evaluate_save();
     if (session_matches_save()) attach_item_list();
     recheck();
+
     if (reconnect) {
       session->connect_slot();
     } else {
@@ -662,14 +701,17 @@ ConnectionState Client::state() const { return impl_->session->state(); }
 void Client::load_save(const SaveBinding& b) {
   std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
+
   SaveBinding binding = b;
   if (binding.save_id.empty()) {
     binding.save_id = SaveBinding::create().save_id;
     i.log_event(Level::Warning, "the save had no save ID; gave it " + binding.save_id +
                                     " (create saves with SaveBinding::create())");
   }
+
   i.tracker.load(binding);
   i.mismatch_reported = i.rollback_reported = false;
+
   if (binding.bound()) {
     i.save = Impl::Save::Bound;
     i.open_log(LogOwner{
@@ -682,6 +724,7 @@ void Client::load_save(const SaveBinding& b) {
     i.save = Impl::Save::Unbound;
     i.open_log(LogOwner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = binding.save_id});
   }
+
   i.on_save_changed();
 }
 
@@ -723,6 +766,7 @@ ItemBatch Client::pending_items(size_t max) {
   std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save != Impl::Save::Bound || i.frame_dirty) return {};
+
   auto batch = i.tracker.take(max);
   if (auto absorbed = i.tracker.take_absorbed(); !absorbed.empty()) {
     i.emit(event::PickupsConfirmed{std::move(absorbed)});
@@ -766,6 +810,7 @@ std::vector<HeldItem> Client::held_items() const {
   std::vector<HeldItem> out;
   const auto& items = i.tracker.ledger().items();
   bool const known = i.save == Impl::Save::Bound && i.tracker.verify() == ItemTracker::Verdict::Ok;
+
   for (const auto& h : i.binding().held) {
     Item item{.index = h.index};
     if (known && std::cmp_less(h.index, items.size())) {
@@ -803,6 +848,7 @@ ResyncPreview Client::resync() {
   auto& i = *impl_;
   auto plan = i.plan();
   if (plan.preview.status != ResyncPreview::Status::Available) return plan.preview;
+
   i.tracker.load(std::move(plan.binding));  // keeps the session's list; held entries are due
   i.rollback_reported = false;
   i.emit(event::ServerRollbackResolved{true});
@@ -815,8 +861,10 @@ CheckResult Client::check(int64_t location, OwnItem own_item) {
   std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save == Impl::Save::None) return CheckResult::NoSave;
+
   i.log.append_check(location, text::now_utc(), i.cfg.mod_version);  // before sending
   i.forward_log_warnings();
+
   if (own_item == OwnItem::AlreadyGiven) {
     int64_t item = 0;  // unknown: whichever item the server has there
     auto c = i.cache_is_saves() ? i.locations.lookup(location) : std::nullopt;
@@ -829,6 +877,7 @@ CheckResult Client::check(int64_t location, OwnItem own_item) {
       i.tracker.given_by_game(location, item);
     }
   }
+
   if (i.save != Impl::Save::Bound) return CheckResult::SavedUnbound;
   if (own_item == OwnItem::Deliver) i.grant_at_pickup(location);
   if (!i.active()) return CheckResult::SavedOffline;
@@ -858,10 +907,12 @@ std::vector<int64_t> Client::missing_locations() const {
   auto& i = *impl_;
   std::vector<int64_t> out;
   if (i.save != Impl::Save::Bound) return out;
+
   bool session = i.session_matches_save();
   auto missing = [&](int64_t id) {
     if (!i.log.has_check(id) && !(session && i.server_checked.contains(id))) out.push_back(id);
   };
+
   if (session) {
     for (auto id : i.slot_locations) missing(id);
   } else if (i.cache_is_saves()) {
@@ -875,6 +926,7 @@ std::vector<CheckInfo> Client::checks() const {
   auto& i = *impl_;
   std::vector<CheckInfo> out;
   if (i.save == Impl::Save::None) return out;
+
   bool const session = i.session_matches_save();
   for (const auto& e : i.log.entries()) {
     if (e.kind != LogEntry::Kind::Check) continue;

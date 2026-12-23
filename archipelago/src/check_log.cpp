@@ -30,9 +30,11 @@ bool parse_owner(std::string_view line, LogOwner& out) {
     out.save_id = *id;
     return true;
   }
+
   if (words.size() < 6 || words[0] != "seed" || words[2] != "slot" || words[4] != "name") {
     return false;
   }
+
   auto seed = text::decode(words[1]);
   if (!seed || seed->empty() || !text::parse_int(words[3], out.slot)) return false;
   auto const name_at = static_cast<size_t>(words[5].data() - line.data());
@@ -50,6 +52,7 @@ std::optional<LogEntry> parse_entry(std::string_view line, std::string& error) {
     error = why;
     return std::nullopt;
   };
+
   if (words[0] == "check" || words[0] == "confirmed") {
     bool const check = words[0] == "check";
     if (words.size() < (check ? 4U : 3U)) {
@@ -67,6 +70,7 @@ std::optional<LogEntry> parse_entry(std::string_view line, std::string& error) {
     }
     return e;
   }
+
   if (words[0] == "goal") {
     if (words.size() < 3) return fail("goal needs <time> <mod version>");
     if (!text::valid_time(words[1])) return fail("bad time (want YYYY-MM-DDTHH:MM:SSZ)");
@@ -77,6 +81,7 @@ std::optional<LogEntry> parse_entry(std::string_view line, std::string& error) {
     e.mod_version = *version;
     return e;
   }
+
   error = "unknown entry '" + std::string(words[0]) + "'";
   return std::nullopt;
 }
@@ -127,6 +132,7 @@ ParsedLog CheckLog::parse(std::string_view input) {
     out.error = std::move(why);
     return out;
   };
+
   if (input.size() >= 2 &&
       ((input[0] == '\xFF' && input[1] == '\xFE') || (input[0] == '\xFE' && input[1] == '\xFF'))) {
     return unreadable("not UTF-8 text (it looks like UTF-16)");
@@ -136,6 +142,7 @@ ParsedLog CheckLog::parse(std::string_view input) {
 
   auto lines = text::split_lines(input, out.ends_with_newline);
   if (lines.empty()) return unreadable("empty file");
+
   auto magic = text::split_words(lines[0]);
   if (magic.size() != 2 || magic[0] != kMagic || !text::parse_int(magic[1], out.version) ||
       out.version < 1) {
@@ -153,6 +160,7 @@ ParsedLog CheckLog::parse(std::string_view input) {
     std::string_view const line = lines[i];
     auto words = text::split_words(line);
     if (words.empty() || words[0][0] == '#') continue;
+
     bool const last_unterminated = i + 1 == lines.size() && !out.ends_with_newline;
     std::string error;
     std::optional<LogEntry> entry;
@@ -161,12 +169,14 @@ ParsedLog CheckLog::parse(std::string_view input) {
     } else {
       entry = parse_entry(line, error);
     }
+
     if (!entry) {
       out.warnings.push_back("line " + std::to_string(i + 1) + ": " +
                              (last_unterminated ? "incomplete last line ignored (" : "") + error +
                              (last_unterminated ? ")" : "") + ", skipped");
       continue;
     }
+
     bool duplicate = false;
     for (const auto& e : out.entries) duplicate = duplicate || same_entry(e, *entry);
     if (!duplicate) out.entries.push_back(std::move(*entry));
@@ -179,6 +189,7 @@ CheckLog::OpenResult CheckLog::open(const fs::path& path, const LogOwner& owner)
   path_ = path;
   owner_ = owner;
   open_ = true;
+
   std::error_code ec;
   if (!fs::exists(path, ec)) {
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
@@ -191,11 +202,13 @@ CheckLog::OpenResult CheckLog::open(const fs::path& path, const LogOwner& owner)
     remember_file_state();
     return OpenResult::Created;
   }
+
   auto content = text::read_file(path);
   if (!content) {
     error_ = "can't read " + path.string();
     return OpenResult::Failed;
   }
+
   auto parsed = parse(*content);
   for (auto& w : parsed.warnings) warn(path.filename().string() + " " + w);
   if (parsed.status == ParsedLog::Status::Unreadable) {
@@ -209,10 +222,12 @@ CheckLog::OpenResult CheckLog::open(const fs::path& path, const LogOwner& owner)
                   : "seed " + parsed.owner.seed + " slot " + std::to_string(parsed.owner.slot));
     return OpenResult::Unreadable;
   }
+
   if (!owner.unbound() && parsed.owner.slot_name != owner.slot_name) {
     warn(path.filename().string() + " names slot '" + parsed.owner.slot_name + "', not '" +
          owner.slot_name + "'");
   }
+
   for (auto& e : parsed.entries) remember(e);
   ends_with_newline_ = parsed.ends_with_newline;
   writable_ = true;
@@ -233,6 +248,7 @@ bool CheckLog::remember(const LogEntry& e) {
       goal_ = true;
       break;
   }
+
   entries_.push_back(e);
   return true;
 }
@@ -266,6 +282,7 @@ size_t CheckLog::append_confirmed(std::span<const int64_t> locations, std::strin
                .mod_version = {}};
     if (has_check(id) && remember(e)) added.push_back(std::move(e));
   }
+
   if (!added.empty()) write(added);
   return added.size();
 }
@@ -301,8 +318,10 @@ bool CheckLog::write(const std::vector<LogEntry>& entries) {
     warn("check log not written (" + error_ + "); kept in memory and still sent");
     return false;
   }
+
   bool const was_failing = !unwritten_.empty();
   unwritten_.insert(unwritten_.end(), entries.begin(), entries.end());
+
   bool ok = false;
   std::string why;
   if (!file_unchanged()) {
@@ -321,6 +340,7 @@ bool CheckLog::write(const std::vector<LogEntry>& entries) {
       // A partial append leaves the file changed: the next try merges and rewrites it.
     }
   }
+
   if (ok) {
     if (was_failing) {
       warn("wrote " + std::to_string(unwritten_.size()) + " check log entr" +
@@ -330,6 +350,7 @@ bool CheckLog::write(const std::vector<LogEntry>& entries) {
     unwritten_.clear();
     return true;
   }
+
   if (!was_failing) {
     warn(why + "; kept in memory, still sent, and written as soon as the file can be written");
   }
@@ -377,6 +398,7 @@ bool CheckLog::merge_and_rewrite(std::string& why) {
   if (!content.empty() && content.back() != '\n') content += '\n';
 
   for (const auto& e : parsed.entries) remember(e);  // added by hand, or by another copy
+
   int restored = 0;
   for (const auto& m : entries_) {
     bool present = false;
@@ -386,6 +408,7 @@ bool CheckLog::merge_and_rewrite(std::string& why) {
       ++restored;
     }
   }
+
   if (!text::replace_file(path_, content, why)) return false;
   ends_with_newline_ = true;
   remember_file_state();
