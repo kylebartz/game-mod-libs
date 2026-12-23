@@ -72,23 +72,24 @@ Checks: >-
 #   judged at the call site (docs/standards/naming.md).
 #
 # Debt, with the findings counted when it was recorded (2026-12-22) and the change that fixes them:
-# - cppcoreguidelines-pro-type-vararg (33: host 26, mod.hpp 4, session.cpp 3): the printf-style
-#   logging of the host, gml::mod::Host and Reply, and apclientpp's redirect; type-checked
-#   formatting (#8). Off for good in archipelago/tests and hot-reload/examples, which print.
-# - cppcoreguidelines-avoid-c-arrays, modernize-avoid-c-arrays (10), and
-#   cppcoreguidelines-pro-bounds-array-to-pointer-decay (21): the char buffers that snprintf and
-#   vsnprintf format into (host, mod.hpp, items.cpp, session.cpp); std::format (#8).
+# - cppcoreguidelines-pro-type-vararg (33: host 26, session.cpp 3, mod.hpp 4): the host's own
+#   printf-style logging and apclientpp's redirect, std::format (#8); mod.hpp's are its printf
+#   style, kept while mods use it (GML_MOD_FORMAT is the other). Off for good in the tests and
+#   hot-reload/examples, which print.
+# - cppcoreguidelines-avoid-c-arrays, modernize-avoid-c-arrays (8), and
+#   cppcoreguidelines-pro-bounds-array-to-pointer-decay (17): the char buffers that snprintf and
+#   vsnprintf format into (host, items.cpp, session.cpp); std::format (#8).
 # - modernize-use-nodiscard (53, the public headers): a consumer that drops a result would get a
 #   new warning, so it comes with the next incompatible change to the public headers (a
 #   project(VERSION) bump); new functions get it in review (docs/standards/errors.md).
-# - -Wformat-nonliteral (5, a compiler warning: cmake/options.cmake): the same printf-style
-#   functions passing their format on (#8).
+# - -Wformat-nonliteral (3, a compiler warning: cmake/options.cmake): the host's logging and
+#   apclientpp's redirect passing their format on (#8).
 WarningsAsErrors: "*"
 HeaderFilterRegex: ".*/(hot-reload|archipelago)/(include|src|host|tests|examples)/.*"
 SystemHeaders: false
 CheckOptions:
   # Banned functions, with the replacement in the message. archipelago/tests and hot-reload/examples
-  # allow console output and sleeps; keep their copies of the rest in step.
+  # allow console output and sleeps; keep their copies (and hot-reload/tests') of the rest in step.
   bugprone-unsafe-functions.CustomFunctions: "^::(std::)?(printf|vprintf|fprintf|vfprintf|puts|putchar)$,an event::Log or the host log,neither library writes to stdout or stderr (docs/standards/errors.md);^::Sleep$,a condition_variable wait with a timeout,a sleep is only for pacing and says so (docs/standards/threads.md);^::std::this_thread::sleep_(for|until)$,a condition_variable wait with a timeout,a sleep is only for pacing and says so (docs/standards/threads.md);^::(CreateThread|_beginthreadex)$,a std::thread its owner joins,threads are owned and joined (docs/standards/threads.md);^::std::thread::detach$,a join in the owner,no detached threads (docs/standards/threads.md)"
   # The do-while(0) of a statement macro (CHECK) is the idiom, not a loop.
   cppcoreguidelines-avoid-do-while.IgnoreMacros: true

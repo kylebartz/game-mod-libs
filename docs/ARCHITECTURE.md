@@ -13,7 +13,7 @@ don't depend on each other.
 
 | Library | Targets | Public headers | Builds on |
 |---|---|---|---|
-| hot-reload | `gml::mod` (INTERFACE: the contract), `gml::hot-reload-host` (the host DLL), `gml_install_hot_reload_host()` | `hot-reload/include/gml/mod.h`, `mod.hpp` | `gml::mod`: any platform (C, or C++17); the host: Windows only, with MinHook |
+| hot-reload | `gml::mod` (INTERFACE: the contract), `gml::hot-reload-host` (the host DLL), `gml_install_hot_reload_host()` | `hot-reload/include/gml/mod.h`, `mod.hpp` | `gml::mod`: any platform (C, or C++17; C++20 with `GML_MOD_FORMAT`); the host: Windows only, with MinHook |
 | archipelago | `gml::archipelago-core`, `gml::archipelago-session`, `gml::archipelago` (the client) | `archipelago/include/gml/archipelago/*.hpp` | Windows and natively (C++20); the session with apclientpp, IXWebSocket, Mbed TLS, zlib, nlohmann/json |
 
 Everything a consumer can include is under an `include/gml/` folder; `src/` is private.
@@ -31,9 +31,10 @@ public header needs) stays on the target as PUBLIC.
 | File | Does |
 |---|---|
 | `include/gml/mod.h` | the contract, plain C: `gml_mod_host` (logging, hooks, reload state, the command handler), the mod's two exports, `GML_MOD_ABI_VERSION` |
-| `include/gml/mod.hpp` | C++ over it: `GML_MOD(init, shutdown)`, `gml::mod::Host` (printf-style logging, typed `hook`, `state<T>`, `on_command`), `Reply` |
+| `include/gml/mod.hpp` | C++ over it: `GML_MOD(init, shutdown)`, `gml::mod::Host` (logging, printf-style or with `GML_MOD_FORMAT` `std::format`-style, typed `hook`, `state<T>`, `on_command`), `Reply` |
 | `host/host.cpp` | the host DLL: the ini, the log file, MinHook, loading a copy of the mod and calling it under SEH, removing its hooks on unload, the command port, the file watcher |
 | `examples/fake-game`, `examples/sample-mod` | a stand-in game and a mod built twice, for `tests/reload-test.ps1` |
+| `tests/log_format_test.cpp` | `GML_MOD_FORMAT` logging against a fake host, on any platform (CTest) |
 
 **The contract and its ABI.** The host fills a `gml_mod_host` and passes it to the mod's
 `gml_mod_init`. `abi_version` is `GML_MOD_ABI_VERSION`; `GML_MOD` refuses a host whose version

@@ -4,6 +4,13 @@ add_library(gml::mod ALIAS gml_mod)
 target_include_directories(gml_mod INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(gml_mod INTERFACE cxx_std_17)
 
+# mod.hpp's std::format-style logging (GML_MOD_FORMAT), on every platform.
+if(GML_BUILD_EXAMPLES)
+  add_executable(gml-mod-log-format-test tests/log_format_test.cpp)
+  target_link_libraries(gml-mod-log-format-test PRIVATE gml_mod gml_options)
+  add_test(NAME gml-mod-log-format-test COMMAND gml-mod-log-format-test)
+endif()
+
 if(NOT WIN32)
   return() # the host and examples are Windows DLLs: use the msvc or cross preset
 endif()

@@ -1,0 +1,11 @@
+# The test programs print their report (printf, so the vararg check is off here for good), and a
+# fake host's functions are plain C function pointers, which keep what they see in globals. The
+# root configuration's banned list without console output and sleeps; keep the rest in step.
+InheritParentConfig: true
+Checks: >-
+  -cppcoreguidelines-pro-type-vararg,
+  -cppcoreguidelines-avoid-non-const-global-variables
+# The headers are checked with the host's and the examples' sources.
+HeaderFilterRegex: ".*/hot-reload/tests/.*"
+CheckOptions:
+  bugprone-unsafe-functions.CustomFunctions: "^::(CreateThread|_beginthreadex)$,a std::thread its owner joins,threads are owned and joined (docs/standards/threads.md);^::std::thread::detach$,a join in the owner,no detached threads (docs/standards/threads.md)"

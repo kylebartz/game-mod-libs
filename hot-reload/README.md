@@ -45,6 +45,26 @@ void on_shutdown() {}
 GML_MOD(on_init, on_shutdown)
 ```
 
+### Log lines and replies
+
+`host.log`, `host.info`, `host.error` and `reply.print` format a line of up to 1023 bytes
+(`gml::mod::kLineSize`, longer text is cut off), on the mod's side; the host gets the text. Two
+styles, one per mod:
+
+- **printf-style**, the default (C++17): `host.info("loaded, generation %u", host.generation())`.
+  clang and GCC check each call against its arguments (`-Wformat`); MSVC doesn't.
+- **`std::format`-style**, with `GML_MOD_FORMAT` defined for the whole mod (C++20):
+  `host.info("hooked {} at {:#x}", name, address)`. Every compiler checks the format against the
+  arguments at compile time, and a printf conversion left in a format (`"count %d"`) fails to
+  compile too, so a call missed in a conversion can't print `%d`. It costs the mod `std::format`'s
+  code (about 250 KB in a release DLL, measured in code-vein-ap).
+
+```cmake
+target_compile_definitions(my-mod PRIVATE GML_MOD_FORMAT)
+```
+
+Every file of a mod includes `mod.hpp` the same way: the two styles are different classes.
+
 The contract doesn't depend on the host: a release build of the mod can be started by any loader
 that provides `gml_mod_host`'s functions, without hot reload.
 
