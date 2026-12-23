@@ -29,29 +29,37 @@ namespace gml::host {
                                                                             void* detour);
 
 // The hooks a mod installed, by target; thread-safe. Every call through a hook passes through its
-// trampoline, so a thread can be inside one when the hook is disabled: Remove() disables a hook
-// at once and keeps its trampoline, and Clear() frees trampolines only after calls have had time
-// to leave them.
+// trampoline, and a call can stay in a detour for as long as the detour likes (a lock, I/O, a long
+// frame) before it calls the original. So no trampoline is ever freed while the process may still
+// call it: a removed hook, disabled or not, is kept for the life of the HookSet, which in the host
+// is the life of the process. That costs one small trampoline for every hook a mod ever adds,
+// through unhooks and reloads.
 class HookSet {
  public:
   // Hooks `target` to `detour`; the result is the original (the code that was there, callable).
   [[nodiscard]] std::expected<void*, std::string> Add(void* target, void* detour);
-  // Disables the hook on `target`; false if there is none (or it could not be disabled).
-  bool Remove(void* target);
+
+  enum class Removed : uint8_t {
+    kRemoved,  // disabled: calls to the target run its own code again
+    kNone,     // no hook on that target
+    kStuck,    // could not be disabled: still patched, calls still go to the detour
+  };
+  // Disables the hook on `target`.
+  [[nodiscard]] Removed Remove(void* target);
   [[nodiscard]] size_t Size() const;
 
   struct Cleared {
-    size_t removed = 0;
-    std::vector<void*> stuck;  // could not be disabled; still patched, their trampolines kept
+    size_t removed = 0;        // disabled
+    std::vector<void*> stuck;  // could not be disabled: still patched
   };
-  // Disables every hook, waits for calls in the trampolines to leave and frees them.
-  Cleared Clear();
+  // Disables every hook.
+  [[nodiscard]] Cleared Clear();
 
  private:
   mutable std::mutex mutex_;
+  // Under mutex_.
   std::vector<safetyhook::InlineHook> installed_;
-  std::vector<safetyhook::InlineHook> retired_;  // disabled; freed by Clear()
-  std::vector<safetyhook::InlineHook> stuck_;    // never freed
+  std::vector<safetyhook::InlineHook> removed_;  // disabled or stuck; never freed
 };
 
 }  // namespace gml::host

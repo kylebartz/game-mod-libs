@@ -33,7 +33,7 @@ public header needs) stays on the target as PUBLIC.
 | `include/gml/mod_abi.h` | the contract, plain C: `gml_mod_host` (logging, hooks, reload state, the command handler), the mod's two exports, `GML_MOD_ABI_VERSION` |
 | `include/gml/mod.h` | C++ over it: `GML_MOD(init, shutdown)`, `gml::mod::Host` (`std::format`-style logging, typed `Hook`, `State<T>`, `OnCommand`), `Reply` |
 | `host/host.cc` | the host DLL: the ini, the log file, loading a copy of the mod and calling it under SEH, removing its hooks on unload, the command port, the file watcher |
-| `host/hooks.cc` | the hooks: safetyhook's inline hooks, refused when the patch would overwrite code past the function's end (`PatchFits`, from the unwind table); `HookSet`, the mod's hooks, whose trampolines are freed only on `Clear()` after calls have left them |
+| `host/hooks.cc` | the hooks: safetyhook's inline hooks, refused when the patch would overwrite code past the function's end (`PatchFits`, from the unwind table); `HookSet`, the mod's hooks, whose trampolines are never freed, since a call may still be in a detour or a trampoline |
 | `examples/fake-game`, `examples/sample-mod` | a stand-in game and a mod built twice, for `tests/reload-test.ps1` |
 | `tests/log_format_test.cc` | `mod.h`'s logging against a fake host, on any platform (CTest) |
 | `tests/hook_test.cc` | the hooks on hand-assembled functions with unwind entries, Windows (CTest) |
@@ -43,10 +43,11 @@ public header needs) stays on the target as PUBLIC.
 differs from the one the mod was built with. Members added later say `Since ABI <n>`. A release
 loader can provide the same functions without the host.
 
-**What the host owns.** Hooks (removed on unload, after a pause for calls inside a trampoline to
-leave), reload state blocks (`VirtualAlloc`, never freed), the command handler (forgotten on
-unload). Each load maps a fresh copy of the mod file, and old copies are never unmapped, since a
-game thread may still be running their code.
+**What the host owns.** Hooks (removed on unload; the trampoline of every hook ever added is kept
+for the life of the process, since a game thread may still be in one), reload state blocks
+(`VirtualAlloc`, never freed), the command handler (forgotten on unload). Each load maps a fresh
+copy of the mod file, and old copies are never unmapped, since a game thread may still be running
+their code.
 
 ## archipelago
 

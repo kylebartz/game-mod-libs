@@ -19,6 +19,7 @@
 #include <exception>
 #include <memory>
 #include <print>
+#include <semaphore>
 #include <span>
 #include <thread>
 #include <vector>
@@ -117,6 +118,20 @@ int DetourSeven(int /*unused*/) { return 7; }
 Fn original_of_jcc;
 int DetourJcc(int x) { return original_of_jcc(x) + 100; }
 
+// A detour that a call stays in until the test lets it go, then calls the original.
+struct Slow {
+  Fn original = nullptr;
+  std::binary_semaphore entered{0};
+  std::binary_semaphore may_leave{0};
+};
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables) -- a detour has no context
+Slow slow_detour;
+int DetourSlow(int x) {
+  slow_detour.entered.release();
+  slow_detour.may_leave.acquire();
+  return slow_detour.original(x) + 100;
+}
+
 int RunCases() {
   int failures = 0;
   CodePage page;
@@ -155,6 +170,9 @@ int RunCases() {
   // mov eax, ecx ; add eax, 1 ; ret
   constexpr std::array<uint8_t, 6> kBusy{0x89, 0xC8, 0x83, 0xC0, 0x01, 0xC3};
   uint8_t* busy = page.Add(kBusy);
+  uint8_t* slow = page.Add(kBusy);
+  uint8_t* kept = page.Add(kBusy);
+  uint8_t* reloaded = page.Add(kReturn42);
 
   page.Publish();
 
@@ -241,7 +259,7 @@ int RunCases() {
       auto original = hooks.Add(busy, detour);
       EXPECT(original.has_value());
       if (!original) break;
-      EXPECT(hooks.Remove(busy));
+      EXPECT(hooks.Remove(busy) == gml::host::HookSet::Removed::kRemoved);
     }
 
     EXPECT(hooks.Add(busy, detour).has_value());  // installed when the mod is unloaded
@@ -254,6 +272,58 @@ int RunCases() {
     EXPECT(hooks.Size() == 0);
     EXPECT(wrong.load() == 0);
     EXPECT(AsFn(busy)(1) == 2);
+  }
+
+  {  // a hook that can't be disabled (its code is gone) is reported as stuck, not as removed
+    auto* lone = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    const std::span<uint8_t> code(lone, 4096);
+    uint8_t* first = code.data();
+    uint8_t* second = code.subspan(16).data();
+    std::memcpy(first, kBusy.data(), kBusy.size());
+    std::memcpy(second, kBusy.data(), kBusy.size());
+    gml::host::HookSet hooks;
+    EXPECT(hooks.Add(first, detour).has_value());
+    EXPECT(hooks.Add(second, detour).has_value());
+    VirtualFree(lone, 0, MEM_RELEASE);
+
+    using Removed = gml::host::HookSet::Removed;
+    EXPECT(hooks.Remove(first) == Removed::kStuck);
+    EXPECT(hooks.Remove(first) == Removed::kNone);
+    const auto cleared = hooks.Clear();
+    EXPECT(cleared.removed == 0);
+    EXPECT(cleared.stuck.size() == 1 && cleared.stuck.front() == second);
+    EXPECT(hooks.Size() == 0);
+  }
+
+  {  // a call still in the old mod's detour, blocked for longer than any pause, while the mod is
+     // reloaded (its hooks cleared, the new copy's installed) still runs the original code it
+     // hooked
+    // A freed trampoline only goes wrong once its memory is reused: safetyhook 0.8.0 keeps a trap
+    // on a freed trampoline that sends a late call to the target, and drops it when the memory is
+    // handed out again (forget_traps). Its global allocator keeps a freed block for reuse only
+    // while another allocation keeps the allocator alive: here the game's hook, and the reloaded
+    // copy's hook is the one that reuses the block.
+    gml::host::HookSet game;
+    EXPECT(game.Add(kept, detour).has_value());
+    gml::host::HookSet hooks;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- hooks take code as void*
+    auto original = hooks.Add(slow, reinterpret_cast<void*>(&DetourSlow));
+    EXPECT(original.has_value());
+    if (original) {
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- the original is code
+      slow_detour.original = reinterpret_cast<Fn>(*original);
+      int result = 0;
+      std::thread caller([&] { result = AsFn(slow)(1); });
+      slow_detour.entered.acquire();
+      const auto cleared = hooks.Clear();
+      EXPECT(cleared.removed == 1);
+      EXPECT(hooks.Add(reloaded, detour).has_value());  // the new copy's hook
+      slow_detour.may_leave.release();
+      caller.join();
+      EXPECT(result == 102);
+      EXPECT(AsFn(slow)(1) == 2);
+    }
   }
 
   std::println("{}", failures == 0 ? "hook test passed" : "hook test FAILED");

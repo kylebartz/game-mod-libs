@@ -90,16 +90,16 @@ std::expected<void*, std::string> HookSet::Add(void* target, void* detour) {
   return installed_.back().original<void*>();
 }
 
-bool HookSet::Remove(void* target) {
+HookSet::Removed HookSet::Remove(void* target) {
   std::scoped_lock const lock(mutex_);
   auto it =
       std::ranges::find(installed_, static_cast<uint8_t*>(target), &safetyhook::InlineHook::target);
-  if (it == installed_.end()) return false;
+  if (it == installed_.end()) return Removed::kNone;
 
   const bool disabled = it->disable().has_value();
-  (disabled ? retired_ : stuck_).push_back(std::move(*it));
+  removed_.push_back(std::move(*it));
   installed_.erase(it);
-  return disabled;
+  return disabled ? Removed::kRemoved : Removed::kStuck;
 }
 
 size_t HookSet::Size() const {
@@ -108,30 +108,18 @@ size_t HookSet::Size() const {
 }
 
 HookSet::Cleared HookSet::Clear() {
-  std::vector<safetyhook::InlineHook> installed;
-  std::vector<safetyhook::InlineHook> retired;
-  {
-    std::scoped_lock const lock(mutex_);
-    installed.swap(installed_);
-    retired.swap(retired_);
-  }
-
-  Cleared cleared{.removed = installed.size(), .stuck = {}};
+  std::scoped_lock const lock(mutex_);
+  Cleared cleared;
   // Disabling restores the original bytes (and moves any thread in the middle of them).
-  for (auto& hook : installed) {
+  for (auto& hook : installed_) {
     if (hook.disable()) {
-      retired.push_back(std::move(hook));
+      ++cleared.removed;
     } else {
       cleared.stuck.push_back(hook.target());
-      std::scoped_lock const lock(mutex_);
-      stuck_.push_back(std::move(hook));
     }
+    removed_.push_back(std::move(hook));
   }
-
-  if (retired.empty()) return cleared;
-  // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the time calls need to leave a trampoline
-  Sleep(100);
-  retired.clear();  // frees the trampolines
+  installed_.clear();
   return cleared;
 }
 

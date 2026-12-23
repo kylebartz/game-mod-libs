@@ -55,6 +55,8 @@ typedef struct gml_mod_host {
    * unloaded, so a mod that crashes or forgets cannot leave hooks into code that is gone.
    * Returns 0 on success. */
   int (*hook)(void* ctx, void* target, void* detour, void** original);
+  /* Remove the mod's hook on target. Returns 0 if it was removed; nonzero if the mod had none
+   * there, or if it could not be removed, in which case it stays installed. */
   int (*unhook)(void* ctx, void* target);
 
   /* Memory that survives reloads, by name: zero-filled the first time, the same block on every

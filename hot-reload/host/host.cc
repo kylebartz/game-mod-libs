@@ -111,6 +111,7 @@ namespace {
 
 using gml::host::Block;
 using gml::host::Globals;
+using gml::host::HookSet;
 
 Globals& Global() {
   static auto& globals = *new Globals;
@@ -191,7 +192,18 @@ int HostHook(void* /*unused*/, void* target, void* detour, void** original) {
   return 0;
 }
 
-int HostUnhook(void* /*unused*/, void* target) { return Global().hooks.Remove(target) ? 0 : -1; }
+int HostUnhook(void* /*unused*/, void* target) {
+  switch (Global().hooks.Remove(target)) {
+    case HookSet::Removed::kRemoved:
+      return 0;
+    case HookSet::Removed::kNone:
+      return -1;
+    case HookSet::Removed::kStuck:
+      Logf("ERROR", "unhooking {} failed: it stays hooked", target);
+      return -1;
+  }
+  return -1;
+}
 
 void* HostState(void* /*unused*/, const char* name, size_t size) {
   if (name == nullptr) return nullptr;
@@ -210,7 +222,9 @@ void* HostState(void* /*unused*/, const char* name, size_t size) {
 
 void RemoveAllHooks() {
   const auto cleared = Global().hooks.Clear();
-  for (const void* target : cleared.stuck) Logf("ERROR", "unhooking {} failed", target);
+  for (const void* target : cleared.stuck) {
+    Logf("ERROR", "unhooking {} failed: it stays hooked", target);
+  }
   if (cleared.removed != 0) Logf("INFO", "removed the mod's {} hook(s)", cleared.removed);
 }
 
