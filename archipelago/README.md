@@ -90,7 +90,8 @@ demand: server rollbacks and re-syncs (matched by identity; unavailable without 
 cache; waiting for the readiness probe), connections dropped mid-items, between a check and its
 answer, during connect and while a bind is proposed, sends racing a closing socket, a backlog of
 10,000 items (it prints timings and memory), malformed and out-of-order packets, and binding to
-another seed or slot. Give test names (or parts of them) as arguments to run only those.
+another seed or slot. Both test programs are doctest's: `-tc=<name>` runs one test,
+`-tc='*part*'` those matching, `--help` lists the rest.
 
 `tests/smoke-test.sh` (installed to `build/native/stage/bin`) runs a stand-in game
 (`gml-archipelago-smoke`) against a real Archipelago server on localhost: binding new saves
@@ -115,6 +116,7 @@ built into `gml::archipelago-session`. A mod that ships it must ship these licen
 | [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) | 3.6.8 | Apache-2.0 | TLS (`wss://`) |
 | [zlib](https://github.com/madler/zlib) | 1.3.2 | zlib | WebSocket compression (permessage-deflate) |
 | [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | JSON |
+| [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | the tests only (never in a library) |
 
 apclientpp normally talks to its socket through [wswrap](https://github.com/black-sliver/wswrap)
 (websocketpp, asio and OpenSSL). `src/wswrap/wswrap.hpp` implements wswrap's interface over

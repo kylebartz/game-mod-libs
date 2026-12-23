@@ -1,9 +1,13 @@
 # The test programs print their report (printf, so the vararg check is off here for good) and pace
 # their fake servers with sleeps; testing.md's rule on waits is held by review. The root
 # configuration's banned list without those two; keep the rest in step.
+# bugprone-unchecked-optional-access is off: doctest's REQUIRE ends a test by throwing, which the
+# check can't follow, so each access after REQUIRE(value) looks unchecked; a missing value fails
+# the REQUIRE first.
 InheritParentConfig: true
 Checks: >-
-  -cppcoreguidelines-pro-type-vararg
+  -cppcoreguidelines-pro-type-vararg,
+  -bugprone-unchecked-optional-access
 # The library headers are checked with the library's sources.
 HeaderFilterRegex: ".*/archipelago/tests/.*"
 CheckOptions:

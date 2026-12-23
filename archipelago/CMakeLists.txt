@@ -214,6 +214,23 @@ target_link_libraries(
 )
 
 if(GML_BUILD_EXAMPLES)
+  # doctest, one header: fetched only for the tests. Its implementation is in tests/main.cpp.
+  FetchContent_Declare(
+    gml_archipelago_doctest
+    URL https://github.com/doctest/doctest/releases/download/v2.5.3/doctest-v2.5.3.tar.gz
+    URL_HASH SHA256=eb4a39729d091e43d4d593888bf4d145ee9a0f0e13f7404484b6f2fb60d5d50f
+    SOURCE_SUBDIR no-cmake
+  )
+  FetchContent_MakeAvailable(gml_archipelago_doctest)
+  add_library(gml_archipelago_doctest INTERFACE)
+  target_include_directories(
+    gml_archipelago_doctest
+    SYSTEM
+    INTERFACE ${gml_archipelago_doctest_SOURCE_DIR}
+  )
+  # doctest prints std::string_view through <ostream>, which the MSVC STL's <string_view> lacks.
+  target_compile_definitions(gml_archipelago_doctest INTERFACE DOCTEST_CONFIG_USE_STD_HEADERS)
+
   add_executable(
     gml-archipelago-unit-tests
     tests/check_log_test.cpp
@@ -222,7 +239,10 @@ if(GML_BUILD_EXAMPLES)
     tests/location_cache_test.cpp
     tests/main.cpp
   )
-  target_link_libraries(gml-archipelago-unit-tests PRIVATE gml_archipelago_core gml_options)
+  target_link_libraries(
+    gml-archipelago-unit-tests
+    PRIVATE gml_archipelago_core gml_archipelago_doctest gml_options
+  )
   add_test(NAME gml-archipelago-unit-tests COMMAND gml-archipelago-unit-tests)
 
   # The client against a scripted fake server in the same process (127.0.0.1 only).
@@ -239,7 +259,7 @@ if(GML_BUILD_EXAMPLES)
   )
   target_link_libraries(
     gml-archipelago-fake-server-tests
-    PRIVATE gml_archipelago_client gml_archipelago_ixwebsocket gml_options
+    PRIVATE gml_archipelago_client gml_archipelago_ixwebsocket gml_archipelago_doctest gml_options
   )
   if(WIN32)
     target_link_libraries(gml-archipelago-fake-server-tests PRIVATE psapi)

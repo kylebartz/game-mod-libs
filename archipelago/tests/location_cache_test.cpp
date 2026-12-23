@@ -7,14 +7,13 @@
 #include <string>
 #include <vector>
 
+#include <doctest/doctest.h>
 #include <gml/archipelago/location_cache.hpp>
-
-#include "check.hpp"
 
 using gml::archipelago::LocationCache;
 using gml::archipelago::LocationContents;
 
-TEST(location_cache_round_trips) {
+TEST_CASE("location_cache_round_trips") {
   std::vector<LocationContents> const entries{
       {.location = 5900012,
        .item = 77,
@@ -36,15 +35,19 @@ TEST(location_cache_round_trips) {
   auto text = LocationCache::format("38274619283746", 2, entries);
   CHECK(text.find("5900012 77 2 1 Key%20of%20Light Player%20One My%20Game\n") != std::string::npos);
   auto back = LocationCache::parse(text, "38274619283746", 2);
-  REQUIRE(back && back->size() == 2);
-  CHECK((*back)[0].item_name == "Key of Light" && (*back)[0].own_world);
-  CHECK((*back)[1].item_name.empty() && !(*back)[1].own_world && (*back)[1].flags == 4);
+  REQUIRE(back);
+  REQUIRE(back->size() == 2);
+  CHECK((*back)[0].item_name == "Key of Light");
+  CHECK((*back)[0].own_world);
+  CHECK((*back)[1].item_name.empty());
+  CHECK(!(*back)[1].own_world);
+  CHECK((*back)[1].flags == 4);
   CHECK((*back)[1].game == "Some 100% Game");
   CHECK(!LocationCache::parse(text, "other", 2));
   CHECK(!LocationCache::parse(text, "38274619283746", 3));
 }
 
-TEST(location_cache_stores_and_loads) {
+TEST_CASE("location_cache_stores_and_loads") {
   auto dir = std::filesystem::temp_directory_path() /
              ("gml-archipelago-test-loc-" +
               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -56,16 +59,17 @@ TEST(location_cache_stores_and_loads) {
     std::string error;
     CHECK(cache.store({{10, 1, 1, 2, true, "Sword", "P", "G"}}, error));
     auto sword = cache.lookup(10);
-    CHECK(sword && sword->item_name == "Sword");
+    REQUIRE(sword);
+    CHECK(sword->item_name == "Sword");
   }
   LocationCache again;
   again.load(path, "9", 1);
   auto sword = again.lookup(10);
-  CHECK(sword && sword->flags == 2 && !again.lookup(11));
+  CHECK((sword && sword->flags == 2 && !again.lookup(11)));
   CHECK(again.locations() == std::vector<int64_t>{10});
 }
 
-TEST(location_cache_rejects_a_damaged_file) {
+TEST_CASE("location_cache_rejects_a_damaged_file") {
   std::vector<LocationContents> entries{{.location = 1,
                                          .item = 2,
                                          .player = 1,
@@ -101,11 +105,11 @@ TEST(location_cache_rejects_a_damaged_file) {
   std::ofstream(path, std::ios::binary)
       << LocationCache::format("9", 1, {entries[0], entries[0]});  // one location twice
   LocationCache cache;
-  CHECK(!cache.load(path, "9", 1) && cache.size() == 0);
+  CHECK((!cache.load(path, "9", 1) && cache.size() == 0));
   std::filesystem::remove_all(dir);
 }
 
-TEST(location_cache_fills_names_that_come_late) {
+TEST_CASE("location_cache_fills_names_that_come_late") {
   LocationCache cache;  // in memory
   std::string error;
   CHECK(cache.store({{1, 7, 1, 0, true, "", "P", "Mine"}, {2, 8, 2, 0, false, "", "O", "Theirs"}},
@@ -118,8 +122,9 @@ TEST(location_cache_fills_names_that_come_late) {
   CHECK(cache.fill_names(names) == 1);
   auto sword = cache.lookup(1);
   auto bow = cache.lookup(2);
-  REQUIRE(sword && bow);
-  CHECK(sword->item_name == "Sword" && bow->item_name.empty());
+  REQUIRE(sword);
+  REQUIRE(bow);
+  CHECK((sword->item_name == "Sword" && bow->item_name.empty()));
   CHECK(cache.games_without_names() == std::vector<std::string>{"Theirs"});
   // the missing package comes later: the name is filled then
   CHECK(cache.fill_names([](int64_t, const std::string& game) -> std::optional<std::string> {
@@ -127,10 +132,10 @@ TEST(location_cache_fills_names_that_come_late) {
   }) == 1);
   bow = cache.lookup(2);
   REQUIRE(bow);
-  CHECK(bow->item_name == "Bow" && cache.games_without_names().empty());
+  CHECK((bow->item_name == "Bow" && cache.games_without_names().empty()));
 }
 
-TEST(location_cache_merge_keeps_other_locations_and_known_names) {
+TEST_CASE("location_cache_merge_keeps_other_locations_and_known_names") {
   LocationCache cache;
   std::string error;
   CHECK(cache.store({{1, 7, 1, 0, true, "Sword", "P", "G"}, {2, 8, 2, 0, false, "Bow", "O", "G"}},
@@ -139,7 +144,7 @@ TEST(location_cache_merge_keeps_other_locations_and_known_names) {
   CHECK(cache.merge({{2, 8, 2, 0, false, "", "O", "G"}}, error));
   auto sword = cache.lookup(1);
   auto bow = cache.lookup(2);
-  REQUIRE(sword && bow);
-  CHECK(cache.size() == 2 && sword->item_name == "Sword");
+  REQUIRE((sword && bow));
+  CHECK((cache.size() == 2 && sword->item_name == "Sword"));
   CHECK(bow->item_name == "Bow");
 }

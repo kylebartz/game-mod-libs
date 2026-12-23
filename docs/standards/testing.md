@@ -16,6 +16,12 @@ the platform):
 - **The smoke test** (`smoke-test.sh`): a stand-in game against a real Archipelago server.
 - **The reload test** (`reload-test.ps1`): the hot-reload host in a fake game on Windows, with a
   sample mod rebuilt, reloaded and commanded.
+- **The hook test** (`gml-hook-test`): the host's hooks on hand-assembled functions, on Windows.
+
+The archipelago tests use doctest (`TEST_CASE`, `CHECK`, `REQUIRE`): a failed `CHECK` prints its
+values and carries on, a failed `REQUIRE` ends the test, for what the rest of it reads (an
+optional's value, an element by index). One expectation per `CHECK` reads best on failure; a
+`CHECK((a && b))` in double parentheses still works, without the values.
 
 A rule SPEC.md states is covered by the cheapest tier that can show it, and by the smoke test when
 the real server's behaviour is part of the rule.
