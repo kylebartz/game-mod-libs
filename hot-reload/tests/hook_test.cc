@@ -138,9 +138,31 @@ int DetourSlow(int x) {
   return slow_detour.original(x) + 100;
 }
 
+// A detour that calls the original through the pointer the hook published, as a mod's does, and
+// counts the calls that found it still null.
+struct Published {
+  Fn original = nullptr;  // written by the hook, read through atomic_ref
+  std::atomic<int> calls{0};
+  std::atomic<int> null_calls{0};
+};
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables) -- a detour has no context
+Published published;
+int DetourPublished(int x) {
+  published.calls.fetch_add(1);
+  const Fn original = std::atomic_ref(published.original).load(std::memory_order_acquire);
+  if (original == nullptr) {
+    published.null_calls.fetch_add(1);
+    return 0;
+  }
+  return original(x) + 100;
+}
+
 int RunCases() {
   int failures = 0;
   CodePage page;
+  // For the hooks whose original the case reads another way.
+  // NOLINTNEXTLINE(misc-const-correctness) -- written by the hooks through a void**
+  void* unused_original = nullptr;
 
   // mov eax, 42 ; ret
   constexpr std::array<uint8_t, 6> kReturn42{0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3};
@@ -176,6 +198,7 @@ int RunCases() {
   // mov eax, ecx ; add eax, 1 ; ret
   constexpr std::array<uint8_t, 6> kBusy{0x89, 0xC8, 0x83, 0xC0, 0x01, 0xC3};
   uint8_t* busy = page.Add(kBusy);
+  uint8_t* published_target = page.Add(kBusy);
   uint8_t* interrupted = page.Add(kBusy);
 
   // sub rsp, 0x28 ; mov ecx, 1 ; spin: cmp byte [rip + flag], 0 ; je spin ; call interrupted ;
@@ -205,7 +228,7 @@ int RunCases() {
   auto* detour = reinterpret_cast<void*>(&DetourSeven);
 
   {  // a jmp stub: the trampoline's jmp still reaches the function
-    auto hook = gml::host::Hook::Create(stub, detour);
+    auto hook = gml::host::Hook::Create(stub, detour, &unused_original);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(stub)(0) == 7);
@@ -215,7 +238,7 @@ int RunCases() {
   EXPECT(AsFn(stub)(0) == 42);
 
   {  // a rip-relative load: the trampoline still reads the same value
-    auto hook = gml::host::Hook::Create(rip_load, detour);
+    auto hook = gml::host::Hook::Create(rip_load, detour, &unused_original);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(rip_load)(0) == 7);
@@ -225,10 +248,13 @@ int RunCases() {
 
   {  // a short jcc in the patched bytes: both branches still go where they did
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- hooks take code as void*
-    auto hook = gml::host::Hook::Create(jcc, reinterpret_cast<void*>(&DetourJcc));
+    auto* const jcc_detour = reinterpret_cast<void*>(&DetourJcc);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- as mod.h passes it
+    auto** const jcc_original = reinterpret_cast<void**>(&original_of_jcc);
+    auto hook = gml::host::Hook::Create(jcc, jcc_detour, jcc_original);
     EXPECT(hook.has_value());
     if (hook) {
-      original_of_jcc = hook->Original<Fn>();
+      EXPECT(original_of_jcc == hook->Original<Fn>());
       EXPECT(AsFn(jcc)(0) == 100);
       EXPECT(AsFn(jcc)(5) == 101);
     }
@@ -236,7 +262,7 @@ int RunCases() {
   EXPECT(AsFn(jcc)(0) == 0 && AsFn(jcc)(5) == 1);
 
   {  // a VEX instruction first
-    auto hook = gml::host::Hook::Create(vex, detour);
+    auto hook = gml::host::Hook::Create(vex, detour, &unused_original);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(vex)(0) == 7);
@@ -245,7 +271,7 @@ int RunCases() {
   }
 
   {  // shorter than the jump, with a function right after: refused, and nothing written
-    auto hook = gml::host::Hook::Create(crowded, detour);
+    auto hook = gml::host::Hook::Create(crowded, detour, &unused_original);
     EXPECT(!hook.has_value());
     EXPECT(std::memcmp(crowded, kPlusOne.data(), kPlusOne.size()) == 0);
     const bool intact = std::memcmp(neighbour, kPlusTwo.data(), kPlusTwo.size()) == 0;
@@ -254,7 +280,7 @@ int RunCases() {
   }
 
   {  // shorter than the jump, with padding after it: allowed
-    auto hook = gml::host::Hook::Create(padded, detour);
+    auto hook = gml::host::Hook::Create(padded, detour, &unused_original);
     EXPECT(hook.has_value());
     if (hook) {
       EXPECT(AsFn(padded)(1) == 7);
@@ -281,13 +307,14 @@ int RunCases() {
     }
 
     for (int cycle = 0; cycle < 200; ++cycle) {
-      auto original = hooks.Add(busy, detour);
-      EXPECT(original.has_value());
-      if (!original) break;
+      const auto added = hooks.Add(busy, detour, &unused_original);
+      EXPECT(added.has_value());
+      if (!added) break;
       EXPECT(hooks.Remove(busy) == gml::host::HookSet::Removed::kRemoved);
     }
 
-    EXPECT(hooks.Add(busy, detour).has_value());  // installed when the mod is unloaded
+    EXPECT(hooks.Add(busy, detour, &unused_original)
+               .has_value());  // installed when the mod is unloaded
     const auto cleared = hooks.Clear();
     stop = true;
     for (auto& caller : callers) caller.join();
@@ -308,8 +335,8 @@ int RunCases() {
     std::memcpy(first, kBusy.data(), kBusy.size());
     std::memcpy(second, kBusy.data(), kBusy.size());
     gml::host::HookSet hooks;
-    EXPECT(hooks.Add(first, detour).has_value());
-    EXPECT(hooks.Add(second, detour).has_value());
+    EXPECT(hooks.Add(first, detour, &unused_original).has_value());
+    EXPECT(hooks.Add(second, detour, &unused_original).has_value());
     VirtualFree(lone, 0, MEM_RELEASE);
 
     using Removed = gml::host::HookSet::Removed;
@@ -330,20 +357,21 @@ int RunCases() {
     // while another allocation keeps the allocator alive: here the game's hook, and the reloaded
     // copy's hook is the one that reuses the block.
     gml::host::HookSet game;
-    EXPECT(game.Add(kept, detour).has_value());
+    EXPECT(game.Add(kept, detour, &unused_original).has_value());
     gml::host::HookSet hooks;
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- hooks take code as void*
-    auto original = hooks.Add(slow, reinterpret_cast<void*>(&DetourSlow));
-    EXPECT(original.has_value());
-    if (original) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- the original is code
-      slow_detour.original = reinterpret_cast<Fn>(*original);
+    auto* const slow_detour_address = reinterpret_cast<void*>(&DetourSlow);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- as mod.h passes it
+    auto** const slow_original = reinterpret_cast<void**>(&slow_detour.original);
+    const auto added = hooks.Add(slow, slow_detour_address, slow_original);
+    EXPECT(added.has_value());
+    if (added) {
       int result = 0;
       std::thread caller([&] { result = AsFn(slow)(1); });
       slow_detour.entered.acquire();
       const auto cleared = hooks.Clear();
       EXPECT(cleared.removed == 1);
-      EXPECT(hooks.Add(reloaded, detour).has_value());  // the new copy's hook
+      EXPECT(hooks.Add(reloaded, detour, &unused_original).has_value());  // the new copy's hook
       slow_detour.may_leave.release();
       caller.join();
       EXPECT(result == 102);
@@ -388,7 +416,7 @@ int RunCases() {
       EXPECT(SetThreadContext(handle, &context) != FALSE);
 
       gml::host::HookSet hooks;
-      EXPECT(hooks.Add(interrupted, detour).has_value());
+      EXPECT(hooks.Add(interrupted, detour, &unused_original).has_value());
       ResumeThread(handle);
       thread.join();
       EXPECT(result == 2);
@@ -400,6 +428,43 @@ int RunCases() {
       ResumeThread(handle);
       thread.join();
     }
+  }
+
+  {  // a hook publishes the original before its jump can run: a thread calling the target the
+     // whole time never finds the original null in the detour
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- hooks take code as void*
+    auto* const published_detour = reinterpret_cast<void*>(&DetourPublished);
+    for (int cycle = 0; cycle < 20; ++cycle) {
+      std::atomic_ref(published.original).store(nullptr);
+      published.calls = 0;
+      std::atomic<bool> started{false};
+      std::atomic<bool> stop{false};
+      std::thread caller([&] {
+        volatile Fn call = AsFn(published_target);
+        while (!stop.load(std::memory_order_relaxed)) {
+          call(1);
+          started.store(true, std::memory_order_relaxed);
+        }
+      });
+      // Each wait gives up after 10 s, which only a failure reaches.
+      const ULONGLONG give_up = GetTickCount64() + 10000;
+      while (!started.load() && GetTickCount64() < give_up) std::this_thread::yield();
+
+      gml::host::HookSet hooks;
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- as mod.h passes it
+      auto* const slot = reinterpret_cast<void**>(&published.original);
+      const bool added = hooks.Add(published_target, published_detour, slot).has_value();
+      EXPECT(added);
+      while (added && published.calls.load() == 0 && GetTickCount64() < give_up) {
+        std::this_thread::yield();
+      }
+      EXPECT(published.calls.load() != 0);
+      stop = true;
+      caller.join();
+      const auto cleared = hooks.Clear();
+      EXPECT(cleared.removed == 1);
+    }
+    EXPECT(published.null_calls.load() == 0);
   }
 
   std::println("{}", failures == 0 ? "hook test passed" : "hook test FAILED");

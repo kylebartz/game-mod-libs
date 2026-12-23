@@ -31,8 +31,11 @@ namespace gml::host {
 // middle of the jump (#17).
 class Hook {
  public:
-  // Enabled. Nothing is written when it fails, as when PatchFits refuses it; the error says why.
-  [[nodiscard]] static std::expected<Hook, std::string> Create(void* target, void* detour);
+  // Enabled. `*original` gets the trampoline before the jump is written, so a call that reaches
+  // the detour at once can call it (#28). Nothing is written when it fails, as when PatchFits
+  // refuses it, and `*original` is left as it was; the error says why.
+  [[nodiscard]] static std::expected<Hook, std::string> Create(void* target, void* detour,
+                                                               void** original);
 
   Hook(Hook&& other) noexcept;
   // Disables this hook first, if it is enabled.
@@ -70,8 +73,9 @@ class Hook {
 // through unhooks and reloads.
 class HookSet {
  public:
-  // Hooks `target` to `detour`; the result is the original (the code that was there, callable).
-  [[nodiscard]] std::expected<void*, std::string> Add(void* target, void* detour);
+  // Hooks `target` to `detour`, with the original (the code that was there, callable) in
+  // `*original` before any call can reach the detour, as Hook::Create does.
+  [[nodiscard]] std::expected<void, std::string> Add(void* target, void* detour, void** original);
 
   enum class Removed : uint8_t {
     kRemoved,  // disabled: calls to the target run its own code again

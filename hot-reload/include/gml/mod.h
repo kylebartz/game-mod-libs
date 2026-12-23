@@ -139,8 +139,10 @@ class Host {
   }
 
   // Hook(target, &MyDetour, &original), with original declared as the detour's pointer type:
-  // calls to target go to the detour, and original runs the code that was there. False if the
-  // loader refused (the hot-reload host logs why). The loader removes the mod's hooks on unload.
+  // calls to target go to the detour, and original runs the code that was there. original is set
+  // before any call can reach the detour, even one on another thread before Hook returns. False
+  // if the loader refused (the hot-reload host logs why), leaving original as it was. The loader
+  // removes the mod's hooks on unload.
   template <typename Fn>
   [[nodiscard]] bool Hook(void* target, Fn detour, Fn* original) const {
     static_assert(std::is_pointer_v<Fn>, "hook takes function pointers");

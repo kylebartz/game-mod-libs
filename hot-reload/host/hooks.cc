@@ -392,7 +392,7 @@ bool PatchFits(const uint8_t* target, size_t size) {
   return std::ranges::all_of(patch.subspan(std::min(inside, size)), IsPadding);
 }
 
-std::expected<Hook, std::string> Hook::Create(void* target, void* detour) {
+std::expected<Hook, std::string> Hook::Create(void* target, void* detour, void** original) {
   // Disabled, so safetyhook writes nothing: it only builds the trampoline.
   auto relocated =
       safetyhook::InlineHook::create(target, detour, safetyhook::InlineHook::StartDisabled);
@@ -425,7 +425,19 @@ std::expected<Hook, std::string> Hook::Create(void* target, void* detour) {
   }
 
   Hook hook(std::move(*relocated), std::move(relay), std::move(jump));
-  if (auto enabled = hook.Enable(); !enabled) return std::unexpected(std::move(enabled.error()));
+  // Published before the jump is written (mod_abi.h's hook): a call that reaches the detour may
+  // call the original at once. No C++ atomic orders this plain store with the kernel's write of
+  // the jump, so the order comes from the platform. The store comes first in program order, and
+  // the compiler can't move it past WriteSuspended's calls, which could read it. x64 makes stores
+  // visible in the order they were made (Intel SDM vol. 3A, "Memory Ordering in P6 and More
+  // Recent Processor Families"). And every other thread is suspended while the jump is written,
+  // and resumed only after.
+  void* const before = *original;
+  *original = hook.Original<void*>();
+  if (auto enabled = hook.Enable(); !enabled) {
+    *original = before;
+    return std::unexpected(std::move(enabled.error()));
+  }
   return hook;
 }
 
@@ -489,12 +501,12 @@ std::expected<void, std::string> Hook::Disable() {
   return written;
 }
 
-std::expected<void*, std::string> HookSet::Add(void* target, void* detour) {
+std::expected<void, std::string> HookSet::Add(void* target, void* detour, void** original) {
   std::scoped_lock const lock(mutex_);
-  auto hook = Hook::Create(target, detour);
+  auto hook = Hook::Create(target, detour, original);
   if (!hook) return std::unexpected(std::move(hook.error()));
   installed_.push_back(std::move(*hook));
-  return installed_.back().Original<void*>();
+  return {};
 }
 
 HookSet::Removed HookSet::Remove(void* target) {

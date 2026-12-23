@@ -182,13 +182,12 @@ void HostLog(void* /*unused*/, gml_mod_log_level level, const char* message) {
 int HostHook(void* /*unused*/, void* target, void* detour, void** original) {
   if (target == nullptr || detour == nullptr || original == nullptr) return -1;
 
-  auto added = Global().hooks.Add(target, detour);
+  // HookSet sets *original before the jump is written (mod_abi.h).
+  auto added = Global().hooks.Add(target, detour, original);
   if (!added) {
     Logf("ERROR", "hook at {} failed: {}", target, added.error());
     return -1;
   }
-
-  *original = *added;
   return 0;
 }
 

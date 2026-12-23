@@ -51,9 +51,10 @@ typedef struct gml_mod_host {
   void (*log)(void* ctx, gml_mod_log_level level, const char* message);
 
   /* Install a hook: calls to target go to detour; *original receives a function that runs the
-   * original code. The host owns every hook and removes those still installed when the mod is
-   * unloaded, so a mod that crashes or forgets cannot leave hooks into code that is gone.
-   * Returns 0 on success. */
+   * original code. *original is set before any call can reach detour, which may run on another
+   * thread before hook returns; if the hook fails, *original is left as it was. The host owns
+   * every hook and removes those still installed when the mod is unloaded, so a mod that crashes
+   * or forgets cannot leave hooks into code that is gone. Returns 0 on success. */
   int (*hook)(void* ctx, void* target, void* detour, void** original);
   /* Remove the mod's hook on target. Returns 0 if it was removed; nonzero if the mod had none
    * there, or if it could not be removed, in which case it stays installed. */

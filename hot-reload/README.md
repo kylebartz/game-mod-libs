@@ -119,7 +119,7 @@ holds a fake game, the host and a sample mod. On Windows,
 end-to-end test, and `ctest --preset <preset>` the hook test (hand-assembled functions: a jmp stub,
 a rip-relative load, a short jcc, a VEX prologue, a function shorter than the jump, hooking while
 threads call it, a thread stopped inside the bytes a hook overwrites, a call blocked in a detour
-across a reload, a hook that can't be removed).
+across a reload, a hook that can't be removed, a detour called while its hook is installed).
 
 ## Writing a reloadable mod
 
