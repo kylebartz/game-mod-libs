@@ -15,6 +15,12 @@ if(PROJECT_IS_TOP_LEVEL)
   enable_testing()
 endif()
 
+# Sanitizers and coverage for this repository's own builds (the native, native-tsan,
+# native-coverage and msvc-asan presets): a list of -fsanitize= values (address, undefined,
+# thread), or address alone with MSVC.
+set(GML_SANITIZE "" CACHE STRING "Sanitizers for everything built here, e.g. address;undefined")
+option(GML_COVERAGE "gcc coverage for everything built here (the native-coverage preset)" OFF)
+
 # CMake 4.5 discourages directory-wide options (CMD_NON_TARGET_DIRECTIVE, an error in the strict
 # presets). The reproducibility options below are directory-wide on purpose, so that the
 # dependencies compiled into our targets get them too; our own options are on targets

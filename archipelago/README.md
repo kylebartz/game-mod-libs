@@ -81,7 +81,8 @@ save.archipelago = client.binding().encode();
 ## Testing
 
 The core is portable, so its tests run on Linux: `cmake --workflow --preset native` (in the Nix
-dev shell) builds everything natively and runs the unit tests.
+dev shell) builds everything natively and runs the tests under AddressSanitizer and
+UndefinedBehaviorSanitizer, `--preset native-tsan` under ThreadSanitizer.
 
 `gml-archipelago-fake-server-tests` (in CTest too, on Linux and Windows) runs the client against
 a scripted fake server in the same process (`tests/fake_server.hpp`: IXWebSocket's server side,

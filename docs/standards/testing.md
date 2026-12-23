@@ -18,6 +18,12 @@ the platform):
   sample mod rebuilt, reloaded and commanded.
 - **The hook test** (`gml-hook-test`): the host's hooks on hand-assembled functions, on Windows.
 
+The tests that run in CTest also run under the sanitizers, so a memory error, undefined
+behaviour or a data race fails them even when every expectation holds: `native` builds with
+AddressSanitizer and UndefinedBehaviorSanitizer, `native-tsan` with ThreadSanitizer, `msvc-asan`
+with MSVC's AddressSanitizer. `task test` runs the sanitizer build that goes with its preset. A
+finding is fixed like a failed expectation, never suppressed to get to green.
+
 The archipelago tests use doctest (`TEST_CASE`, `CHECK`, `REQUIRE`): a failed `CHECK` prints its
 values and carries on, a failed `REQUIRE` ends the test, for what the rest of it reads (an
 optional's value, an element by index). One expectation per `CHECK` reads best on failure; a

@@ -58,6 +58,34 @@ else() # the native build: gcc or clang
   target_compile_options(gml_options INTERFACE -Wall -Wextra -Wpedantic ${gml_clang_gcc_warnings})
 endif()
 
+# Sanitizers and coverage (GML_SANITIZE, GML_COVERAGE in the top-level CMakeLists.txt), compiled
+# and linked: gml_instrumentation, which our targets get through gml_options and the third-party
+# code built into them gets too, since ThreadSanitizer only sees the synchronisation of code it
+# instruments (IXWebSocket's thread).
+add_library(gml_instrumentation INTERFACE)
+if(GML_SANITIZE)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    target_compile_options(gml_instrumentation INTERFACE /fsanitize=address)
+  else()
+    list(JOIN GML_SANITIZE "," sanitizers)
+    target_compile_options(
+      gml_instrumentation
+      INTERFACE -fsanitize=${sanitizers} -fno-sanitize-recover=all -fno-omit-frame-pointer
+    )
+    target_link_options(gml_instrumentation INTERFACE -fsanitize=${sanitizers})
+    if("undefined" IN_LIST GML_SANITIZE)
+      # UBSan checks signed overflow only where it is undefined: this undoes the
+      # -fno-strict-overflow some compilers add by default (Nix's "strictoverflow" hardening).
+      target_compile_options(gml_instrumentation INTERFACE -fstrict-overflow)
+    endif()
+  endif()
+endif()
+if(GML_COVERAGE)
+  target_compile_options(gml_instrumentation INTERFACE --coverage)
+  target_link_options(gml_instrumentation INTERFACE --coverage)
+endif()
+target_link_libraries(gml_options INTERFACE gml_instrumentation)
+
 # Third-party sources compiled into our static targets: their warnings are theirs.
 function(gml_third_party target)
   if(MSVC)
@@ -65,4 +93,5 @@ function(gml_third_party target)
   else()
     target_compile_options(${target} PRIVATE -w)
   endif()
+  target_link_libraries(${target} PRIVATE gml_instrumentation)
 endfunction()

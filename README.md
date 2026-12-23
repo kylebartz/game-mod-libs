@@ -33,6 +33,11 @@ for just that, without `task lint`). `msvc-strict` and `cross-strict` are the sa
 the compiler's and CMake's warnings as errors; `native` is always strict. Built from this
 repository, the examples and test programs are installed to `build/<preset>/stage/bin`.
 
+The tests also run under sanitizers: `native` has AddressSanitizer and
+UndefinedBehaviorSanitizer, `native-tsan` ThreadSanitizer, and `msvc-asan` MSVC's
+AddressSanitizer. `native-coverage` builds with gcc's coverage for `task coverage`. These are for
+this repository's own builds (`GML_SANITIZE`, `GML_COVERAGE`); a consumer's build has none of it.
+
 Warnings, the C++ standard and common definitions for this repository's own targets are on one
 target, `gml_options` (`cmake/options.cmake`); dependencies' headers are system headers, so those
 warnings never fire on them.
@@ -42,12 +47,13 @@ warnings never fire on them.
 | Task | What |
 |---|---|
 | `task build` | configure and build a preset: `msvc` on Windows, `native` elsewhere, or `PRESET=<name>` |
-| `task test` | build and run the tests: the Archipelago unit and fake-server tests (CTest), and on Windows hot-reload's `reload-test.ps1` |
+| `task test` | build and run the tests: the Archipelago unit and fake-server tests (CTest), and on Windows hot-reload's `reload-test.ps1`; then CTest under the sanitizer build that goes with the preset (`native-tsan` after `native`, `msvc-asan` after `msvc`) |
+| `task coverage` | the native tests' line coverage of the libraries (`native-coverage`, gcovr), with no floor (Linux and macOS) |
 | `task smoke` | the Archipelago client against a real server (x86_64 Linux dev shell) |
 | `task fmt` | format: clang-format for C/C++ (`.clang-format`), gersemi for CMake (`.gersemirc`), alejandra for Nix |
 | `task lint` | clang-tidy (`.clang-tidy`) on our sources, with the cross-strict build's compile database (the default dev shell) |
 | `task markers` | every `NOLINT` and `std-exception` marker names its check or page and gives a reason |
-| `task verify` | everything that runs on this platform: the format check, `lint` and `markers` (not on Windows), `test` with the strict preset (`msvc-strict`, `native`), and `smoke` (x86_64 Linux) |
+| `task verify` | everything that runs on this platform: the format check, `lint` and `markers` (not on Windows), `test` with the strict preset (`msvc-strict` then `msvc-asan`, `native` then `native-tsan`), and `smoke` (x86_64 Linux) |
 
 CI (`.github/workflows/ci.yml`) runs `task verify`: on Windows with MSVC, and on Linux in
 `nix develop`. Run it before pushing.

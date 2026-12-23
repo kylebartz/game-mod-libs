@@ -53,9 +53,32 @@
       "displayName": "cross with the compiler's and CMake's warnings as errors"
     },
     {
+      "name": "msvc-asan",
+      "inherits": ["strict", "msvc"],
+      "displayName": "msvc-strict with AddressSanitizer: the tests (task test on Windows)",
+      "cacheVariables": { "GML_SANITIZE": "address" }
+    },
+    {
       "name": "native",
       "inherits": ["strict", "base", "not-windows"],
-      "displayName": "Linux/macOS: native build of the portable libraries and their tests, warnings as errors (Nix dev shell)"
+      "displayName": "Linux/macOS: native build of the portable libraries and their tests, warnings as errors, with AddressSanitizer and UndefinedBehaviorSanitizer (Nix dev shell)",
+      "cacheVariables": { "GML_SANITIZE": "address;undefined" }
+    },
+    {
+      "name": "native-tsan",
+      "inherits": ["native"],
+      "displayName": "native with ThreadSanitizer instead (the client's threads, the fake server's)",
+      "cacheVariables": { "GML_SANITIZE": "thread" }
+    },
+    {
+      "name": "native-coverage",
+      "inherits": ["native"],
+      "displayName": "native with gcc coverage and no sanitizers (task coverage); a report, not a gate, so warnings stay warnings: --coverage changes gcc's inlining, and -Wnull-dereference then fires falsely inside nlohmann/json",
+      "cacheVariables": {
+        "GML_SANITIZE": "",
+        "GML_COVERAGE": "ON",
+        "CMAKE_COMPILE_WARNING_AS_ERROR": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -63,12 +86,18 @@
     { "name": "cross", "configurePreset": "cross", "targets": ["install"] },
     { "name": "msvc-strict", "configurePreset": "msvc-strict", "targets": ["install"] },
     { "name": "cross-strict", "configurePreset": "cross-strict", "targets": ["install"] },
-    { "name": "native", "configurePreset": "native", "targets": ["install"] }
+    { "name": "native", "configurePreset": "native", "targets": ["install"] },
+    { "name": "msvc-asan", "configurePreset": "msvc-asan" },
+    { "name": "native-tsan", "configurePreset": "native-tsan" },
+    { "name": "native-coverage", "configurePreset": "native-coverage" }
   ],
   "testPresets": [
     { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
     { "name": "msvc-strict", "configurePreset": "msvc-strict", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
-    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
+    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "msvc-asan", "configurePreset": "msvc-asan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "native-tsan", "configurePreset": "native-tsan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "native-coverage", "configurePreset": "native-coverage", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
   ],
   "workflowPresets": [
     {
@@ -107,6 +136,30 @@
         { "type": "configure", "name": "native" },
         { "type": "build", "name": "native" },
         { "type": "test", "name": "native" }
+      ]
+    },
+    {
+      "name": "msvc-asan",
+      "steps": [
+        { "type": "configure", "name": "msvc-asan" },
+        { "type": "build", "name": "msvc-asan" },
+        { "type": "test", "name": "msvc-asan" }
+      ]
+    },
+    {
+      "name": "native-tsan",
+      "steps": [
+        { "type": "configure", "name": "native-tsan" },
+        { "type": "build", "name": "native-tsan" },
+        { "type": "test", "name": "native-tsan" }
+      ]
+    },
+    {
+      "name": "native-coverage",
+      "steps": [
+        { "type": "configure", "name": "native-coverage" },
+        { "type": "build", "name": "native-coverage" },
+        { "type": "test", "name": "native-coverage" }
       ]
     }
   ]

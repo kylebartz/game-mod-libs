@@ -21,8 +21,9 @@ building the repository.
 - `cmake/clang-cl-cross.cmake`: the cross toolchain (clang-cl against `$WINSDK_DIR`).
 - `cmake/options.cmake`: `gml_options`, the warnings, standard and definitions of our own targets.
 - `CMakePresets.json`: `msvc` (Windows), `cross` (clang-cl from Linux/macOS), `native` (the
-  portable parts and their tests; always strict); `msvc-strict` and `cross-strict` with the
-  compiler's and CMake's warnings as errors.
+  portable parts and their tests; always strict, with ASan and UBSan); `msvc-strict` and
+  `cross-strict` with the compiler's and CMake's warnings as errors; `native-tsan` and `msvc-asan`
+  (the tests under ThreadSanitizer and MSVC's AddressSanitizer), `native-coverage`.
 - `flake.nix`: the dev shells (`default` with the cross toolchain and Windows SDK, which CI uses on
   Linux; `native` without them, for `task build` and `task test`) and the formatter (`nix fmt`,
   `nix fmt -- --check`).
@@ -39,7 +40,8 @@ Windows (README, "Building"):
   runs exactly this; run it before pushing.
 - `task lint` (clang-tidy on the cross build's compile database), `task markers`.
 - `task build` / `task test` (`PRESET=msvc|cross|native`; the default is `msvc` on Windows,
-  `native` elsewhere), `task smoke` (real Archipelago server, x86_64 Linux).
+  `native` elsewhere; `test` then runs the sanitizer build that goes with it), `task smoke` (real
+  Archipelago server, x86_64 Linux), `task coverage`.
 - `task fmt`: format C/C++, CMake and Nix. Run it before committing.
 
 A check belongs in a task that `verify` runs, never only in the CI workflow.

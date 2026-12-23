@@ -20,6 +20,7 @@
       # what the native preset and its tests need
       native = with pkgs;
         [cmake ninja go-task] # go-task: `task`, the commands in Taskfile.yaml
+        ++ [gcovr] # the native tests' coverage (task coverage)
         # Archipelago's generator and server (an x86_64 AppImage) for archipelago/tests/smoke-test.sh
         ++ lib.optional (stdenv.hostPlatform.system == "x86_64-linux") archipelago;
     in {

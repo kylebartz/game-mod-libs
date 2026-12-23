@@ -874,6 +874,20 @@ TEST_CASE("fake_sends_while_the_connection_drops") {
 
 // ---------------------------------------------------------------- a large backlog
 
+// AddressSanitizer holds freed memory in quarantine, so under it the peak measures the sanitizer
+// rather than the client; the bound holds in the builds without it (msvc-strict, native-tsan).
+#ifdef __SANITIZE_ADDRESS__
+constexpr bool kAddressSanitizer = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr bool kAddressSanitizer = true;
+#else
+constexpr bool kAddressSanitizer = false;
+#endif
+#else
+constexpr bool kAddressSanitizer = false;
+#endif
+
 #ifdef _WIN32
 size_t peak_memory_kib() {
   PROCESS_MEMORY_COUNTERS pmc{};
@@ -982,7 +996,7 @@ TEST_CASE("fake_large_backlog") {
   CHECK(to_offered < 5000);
   CHECK(to_apply < 5000);
   CHECK(live < 30000);
-  CHECK(memory_after - memory_before < size_t{256} * 1024);
+  if (!kAddressSanitizer) CHECK(memory_after - memory_before < size_t{256} * 1024);
 }
 
 // ---------------------------------------------------------------- malformed packets
