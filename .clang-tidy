@@ -48,8 +48,9 @@ Checks: >-
 #   (docs/standards/comments.md); the rest are test data, sizes and bit masks, where a name says
 #   less than the number.
 # - cppcoreguidelines-macro-usage: the macros are GML_MOD (it defines the exported functions),
-#   mod.h's C constants, the tests' TEST and CHECK, and session.cpp's printf redirect into
-#   apclientpp; none can be a constexpr or a function.
+#   mod.h's C constants, the hot-reload tests' EXPECT (it prints the expression and line), and
+#   session.cpp's configuration of apclientpp and its printf redirect; none can be a constexpr
+#   or a function.
 # - cppcoreguidelines-owning-memory: wants gsl::owner; ownership is a unique_ptr, and a C FILE* is
 #   closed by the function it is handed to (text::write_all).
 # - cppcoreguidelines-pro-bounds-constant-array-index: wants gsl::at; std::array's at() or a

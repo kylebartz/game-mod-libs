@@ -455,6 +455,7 @@ TEST_CASE("pickup_whose_log_line_was_deleted_stays_recorded") {
   CHECK(t.mark_found(500));
 
   auto saved = SaveBinding::decode(t.binding().encode());
+  REQUIRE(saved);
   auto again = connected(*saved, {1});
   CHECK(!again.found(500, 9, 1, 0));
   CHECK((again.take(10).items.empty() && again.binding().pickups.size() == 1));

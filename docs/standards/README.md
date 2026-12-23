@@ -37,6 +37,7 @@ A rule lives in one of two places:
 | `task verify` | everything here, the same locally and in CI | `Taskfile.yaml`, CI runs it as is | now |
 | Pinned downloads | every dependency fetched with a hash | `URL_HASH` in the `CMakeLists.txt`; Renovate refreshes it | now |
 | clang-tidy | static analysis, naming ([naming](naming.md)), cognitive complexity ([readability](readability.md)), exceptions escaping entry functions ([entry-points](entry-points.md)), banned functions (console output, sleeps, thread creation other than an owned `std::thread`, `detach`) | `.clang-tidy` (nested ones in `hot-reload/host`, `hot-reload/examples`, `archipelago/tests`), `task lint` | now |
+| Reproducible host | the hot-reload host DLL holds no name from an anonymous namespace, so it is the same in any build folder ([ARCHITECTURE.md](../ARCHITECTURE.md#reproducible-builds)) | `cmake/check-reproducible.cmake`, after the host links (`hot-reload/CMakeLists.txt`) | now |
 | Exception markers | every `NOLINT` and `std-exception` names its check or page and gives a reason (below) | `tools/check_markers.py` with `tools/markers.toml`, `task markers` | now |
 | gersemi | CMake formatting (2-space indents, 100 columns, like the C++) | `.gersemirc`, `task fmt` | now |
 
