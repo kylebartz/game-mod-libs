@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(game-mod-libs VERSION 0.1.0 LANGUAGES C CXX)
+project(game-mod-libs VERSION 0.2.0 LANGUAGES C CXX)
 
 if(PROJECT_IS_TOP_LEVEL AND CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "Build in a folder of its own: cmake --preset <name> (README, \"Building\")")

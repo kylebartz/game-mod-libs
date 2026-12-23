@@ -8,18 +8,18 @@
 // commands are guarded by one recursive lock, so a hook may call back into the server.
 #pragma once
 
-#include <gml/archipelago/items.hpp>
-
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <nlohmann/json.hpp>
 #include <set>
 #include <string>
 #include <vector>
+
+#include <gml/archipelago/items.hpp>
+#include <nlohmann/json.hpp>
 
 namespace ix {
 class WebSocket;
@@ -63,11 +63,12 @@ class Conn {
   void send(const json& commands);  // an array of commands
   void send_text(const std::string& text);
   void close();
+  // NOLINTNEXTLINE(*-non-private-member-variables-in-classes) -- set before any hook sees it
   int id = 0;  // connections are numbered from 1, in the order they opened
 
  private:
   friend class Server;
-  ix::WebSocket* ws = nullptr;
+  ix::WebSocket* ws_ = nullptr;
 };
 
 class Server {
@@ -82,8 +83,8 @@ class Server {
   // Runs `f` on the room under the server's lock.
   template <typename F>
   auto with_room(F&& f) {
-    std::lock_guard lock(m_);
-    return f(room_);
+    std::scoped_lock const lock(m_);
+    return std::forward<F>(f)(room_);
   }
 
   // Sees every client command before the default answer; returns true if it answered it itself
@@ -114,7 +115,7 @@ class Server {
   static json item_json(const Item& item);
 
  private:
-  void on_open(Conn& c);
+  void on_open(Conn& c) const;
   void on_text(Conn& c, const std::string& text);
   bool listen();
 

@@ -15,20 +15,23 @@
 // Commands the host doesn't know itself go to the mod's command handler, if it set one.
 
 #include <winsock2.h>
-#include <ws2tcpip.h>
 #include <windows.h>
-
 #include <MinHook.h>
+#include <share.h>
+#include <ws2tcpip.h>
 
+#include <array>
 #include <climits>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
-#include <share.h>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "gml/mod.h"
@@ -70,7 +73,7 @@ Config config;
 std::mutex log_mutex;
 FILE* log_file;
 std::deque<std::string> recent;
-constexpr size_t recent_max = 1000;
+constexpr size_t kRecentMax = 1000;
 
 void log_line(const char* level, const char* source, const char* message) {
   SYSTEMTIME t;
@@ -78,19 +81,19 @@ void log_line(const char* level, const char* source, const char* message) {
   char line[1400];
   std::snprintf(line, sizeof line, "%02u:%02u:%02u.%03u %-5s %-4s %s", t.wHour, t.wMinute,
                 t.wSecond, t.wMilliseconds, level, source, message);
-  std::lock_guard lock(log_mutex);
-  if (log_file) {
+  std::scoped_lock const lock(log_mutex);
+  if (log_file != nullptr) {
     std::fputs(line, log_file);
     std::fputc('\n', log_file);
     std::fflush(log_file);
   }
   recent.emplace_back(line);
-  if (recent.size() > recent_max) recent.pop_front();
+  if (recent.size() > kRecentMax) recent.pop_front();
 }
 
 void logf(const char* level, const char* format, ...) {
   char message[1200];
-  va_list args;
+  va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
   va_start(args, format);
   std::vsnprintf(message, sizeof message, format, args);
   va_end(args);
@@ -113,9 +116,9 @@ const char* level_name(gml_mod_log_level level) {
 // a path as UTF-8, for logs and replies
 std::string narrow(const fs::path& path) {
   const std::wstring& wide = path.native();
-  int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0,
-                                 nullptr, nullptr);
-  std::string out(size > 0 ? size : 0, '\0');
+  int const size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                       nullptr, 0, nullptr, nullptr);
+  std::string out(size > 0 ? static_cast<size_t>(size) : 0, '\0');
   if (size > 0) {
     WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), size,
                         nullptr, nullptr);
@@ -131,12 +134,12 @@ std::map<std::string, Block> blocks;
 std::mutex hook_mutex;
 std::vector<void*> hooks;  // targets hooked by the loaded mod
 
-void host_log(void*, gml_mod_log_level level, const char* message) {
-  log_line(level_name(level), "mod", message ? message : "");
+void host_log(void* /*unused*/, gml_mod_log_level level, const char* message) {
+  log_line(level_name(level), "mod", (message != nullptr) ? message : "");
 }
 
-int host_hook(void*, void* target, void* detour, void** original) {
-  std::lock_guard lock(hook_mutex);
+int host_hook(void* /*unused*/, void* target, void* detour, void** original) {
+  std::scoped_lock const lock(hook_mutex);
   MH_STATUS status = MH_CreateHook(target, detour, original);
   if (status == MH_OK) {
     status = MH_EnableHook(target);
@@ -150,8 +153,8 @@ int host_hook(void*, void* target, void* detour, void** original) {
   return 0;
 }
 
-int host_unhook(void*, void* target) {
-  std::lock_guard lock(hook_mutex);
+int host_unhook(void* /*unused*/, void* target) {
+  std::scoped_lock const lock(hook_mutex);
   for (auto it = hooks.begin(); it != hooks.end(); ++it) {
     if (*it != target) continue;
     MH_DisableHook(target);
@@ -162,28 +165,30 @@ int host_unhook(void*, void* target) {
   return -1;
 }
 
-void* host_state(void*, const char* name, size_t size) {
-  if (!name) return nullptr;
-  std::lock_guard lock(state_mutex);
+void* host_state(void* /*unused*/, const char* name, size_t size) {
+  if (name == nullptr) return nullptr;
+  std::scoped_lock const lock(state_mutex);
   if (auto it = blocks.find(name); it != blocks.end()) {
     return it->second.size == size ? it->second.data : nullptr;
   }
   // VirtualAlloc memory is zero-filled and lives as long as the process
-  void* data = VirtualAlloc(nullptr, size ? size : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-  if (data) blocks.emplace(name, Block{data, size});
+  void* data =
+      VirtualAlloc(nullptr, (size != 0U) ? size : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if (data != nullptr) blocks.emplace(name, Block{.data = data, .size = size});
   return data;
 }
 
 void remove_all_hooks() {
   std::vector<void*> targets;
   {
-    std::lock_guard lock(hook_mutex);
+    std::scoped_lock const lock(hook_mutex);
     targets.swap(hooks);
   }
   if (targets.empty()) return;
   // Disabling restores the original bytes (MinHook also moves any thread that is in the middle
   // of them). Then give calls already inside a trampoline time to leave it before freeing it.
   for (void* target : targets) MH_DisableHook(target);
+  // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the time calls need to leave a trampoline
   Sleep(100);
   for (void* target : targets) MH_RemoveHook(target);
   logf("INFO", "removed the mod's %zu hook(s)", targets.size());
@@ -195,10 +200,10 @@ std::mutex command_mutex;
 gml_mod_command_fn command_handler;
 void* command_user;
 
-void host_set_command_handler(void*, gml_mod_command_fn handler, void* user) {
-  std::lock_guard lock(command_mutex);
+void host_set_command_handler(void* /*unused*/, gml_mod_command_fn handler, void* user) {
+  std::scoped_lock const lock(command_mutex);
   command_handler = handler;
-  command_user = handler ? user : nullptr;
+  command_user = (handler != nullptr) ? user : nullptr;
 }
 
 void forget_command_handler() { host_set_command_handler(nullptr, nullptr, nullptr); }
@@ -248,7 +253,7 @@ bool call_shutdown(gml_mod_shutdown_fn shutdown, DWORD* exception) {
 
 bool fail(const char* format, ...) {
   char message[1200];
-  va_list args;
+  va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
   va_start(args, format);
   std::vsnprintf(message, sizeof message, format, args);
   va_end(args);
@@ -259,14 +264,14 @@ bool fail(const char* format, ...) {
 
 bool file_write_time(const fs::path& path, FILETIME* time, ULONGLONG* size = nullptr) {
   WIN32_FILE_ATTRIBUTE_DATA data;
-  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) == 0) return false;
   *time = data.ftLastWriteTime;
-  if (size) *size = (ULONGLONG(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+  if (size != nullptr) *size = (ULONGLONG(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
   return true;
 }
 
 bool load() {
-  std::lock_guard lock(mod_mutex);
+  std::scoped_lock const lock(mod_mutex);
   if (mod_loaded) return true;
   if (config.mod.empty()) return fail("no mod configured (mod = ... in hot-reload-host.ini)");
   if (!file_write_time(config.mod, &attempted_write_time)) {
@@ -276,24 +281,27 @@ bool load() {
   // Load a copy, so the build can overwrite the original while this one is in use. Each attempt
   // gets its own folder, keeping the file name (and the PDB beside it) intact for debuggers.
   std::error_code ec;
-  fs::path dir = fs::temp_directory_path(ec) / "gml-hot-reload" /
-                 std::to_string(GetCurrentProcessId()) / std::to_string(attempts++);
+  fs::path const dir = fs::temp_directory_path(ec) / "gml-hot-reload" /
+                       std::to_string(GetCurrentProcessId()) / std::to_string(attempts++);
   fs::create_directories(dir, ec);
-  fs::path copy = dir / config.mod.filename();
+  fs::path const copy = dir / config.mod.filename();
   if (!fs::copy_file(config.mod, copy, fs::copy_options::overwrite_existing, ec)) {
     return fail("copying the mod to %s failed: %s", narrow(copy).c_str(), ec.message().c_str());
   }
-  fs::path pdb = fs::path(config.mod).replace_extension(".pdb");
+  fs::path const pdb = fs::path(config.mod).replace_extension(".pdb");
   if (fs::exists(pdb, ec)) {
     fs::copy_file(pdb, dir / pdb.filename(), fs::copy_options::overwrite_existing, ec);
   }
 
   HMODULE module = LoadLibraryW(copy.c_str());
-  if (!module) return fail("loading %s failed (error %lu)", narrow(copy).c_str(), GetLastError());
+  if (module == nullptr)
+    return fail("loading %s failed (error %lu)", narrow(copy).c_str(), GetLastError());
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) -- exports have mod.h's types
   auto init = reinterpret_cast<gml_mod_init_fn>(GetProcAddress(module, GML_MOD_INIT_NAME));
   auto shutdown =
       reinterpret_cast<gml_mod_shutdown_fn>(GetProcAddress(module, GML_MOD_SHUTDOWN_NAME));
-  if (!init || !shutdown) {
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  if ((init == nullptr) || (shutdown == nullptr)) {
     FreeLibrary(module);  // none of its code has run yet
     return fail("%s does not export %s and %s", narrow(config.mod.filename()).c_str(),
                 GML_MOD_INIT_NAME, GML_MOD_SHUTDOWN_NAME);
@@ -303,11 +311,11 @@ bool load() {
       gml_mod_host{GML_MOD_ABI_VERSION, generation,  nullptr,    host_log,
                    host_hook,           host_unhook, host_state, host_set_command_handler};
   DWORD exception = 0;
-  int result = call_init(init, &current_host, &exception);
-  if (exception || result != 0) {
+  int const result = call_init(init, &current_host, &exception);
+  if ((exception != 0U) || result != 0) {
     remove_all_hooks();  // the module stays mapped: hooks or threads may have run its code
     forget_command_handler();
-    if (exception)
+    if (exception != 0U)
       return fail("the mod crashed in %s (exception 0x%08lx)", GML_MOD_INIT_NAME, exception);
     return fail("the mod's %s returned %d", GML_MOD_INIT_NAME, result);
   }
@@ -322,7 +330,7 @@ bool load() {
 }
 
 void unload() {
-  std::lock_guard lock(mod_mutex);
+  std::scoped_lock const lock(mod_mutex);
   if (!mod_loaded) return;
   DWORD exception = 0;
   if (!call_shutdown(mod_shutdown, &exception)) {
@@ -338,25 +346,26 @@ void unload() {
 }
 
 bool reload() {
-  std::lock_guard lock(mod_mutex);
+  std::scoped_lock const lock(mod_mutex);
   unload();
   return load();
 }
 
 // --- watching the mod file ---
 
-DWORD WINAPI watch_thread(LPVOID) {
+DWORD WINAPI watch_thread(LPVOID /*unused*/) {
   FILETIME candidate{};
   ULONGLONG candidate_size = 0;
   DWORD candidate_since = 0;
   for (;;) {
+    // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the watcher polls the mod file
     Sleep(250);
     FILETIME time;
-    ULONGLONG size;
+    ULONGLONG size = 0;
     if (!file_write_time(config.mod, &time, &size)) continue;  // mid-deploy, or removed
     FILETIME attempted;
     {
-      std::lock_guard lock(mod_mutex);
+      std::scoped_lock const lock(mod_mutex);
       attempted = attempted_write_time;
     }
     if (CompareFileTime(&time, &attempted) == 0) continue;
@@ -377,7 +386,7 @@ DWORD WINAPI watch_thread(LPVOID) {
 
 std::string json_string(const std::string& s) {
   std::string out = "\"";
-  for (char c : s) {
+  for (char const c : s) {
     switch (c) {
       case '"':
         out += "\\\"";
@@ -408,30 +417,30 @@ std::string json_string(const std::string& s) {
 }
 
 void append_reply(void* reply, const char* text) {
-  if (text) static_cast<std::string*>(reply)->append(text);
+  if (text != nullptr) static_cast<std::string*>(reply)->append(text);
 }
 
-constexpr const char* host_commands = "status, reload, load, unload, log [lines]";
+constexpr const char* kHostCommands = "status, reload, load, unload, log [lines]";
 
 // A command the host doesn't know goes to the mod's handler, under mod_mutex: never while the
 // mod is being loaded, unloaded or reloaded, and one at a time.
 std::string run_mod_command(const std::string& line) {
-  std::lock_guard lock(mod_mutex);
-  gml_mod_command_fn handler;
-  void* user;
+  std::scoped_lock const lock(mod_mutex);
+  gml_mod_command_fn handler = nullptr;
+  void* user = nullptr;
   {
-    std::lock_guard handler_lock(command_mutex);
+    std::scoped_lock const handler_lock(command_mutex);
     handler = mod_loaded ? command_handler : nullptr;
     user = command_user;
   }
-  if (!handler) {
-    return std::string("error: unknown command; host commands: ") + host_commands +
+  if (handler == nullptr) {
+    return std::string("error: unknown command; host commands: ") + kHostCommands +
            (mod_loaded ? "; the mod takes none" : "; no mod loaded") + "\n";
   }
   std::string reply;
   DWORD exception = 0;
-  int result = call_command(handler, user, line.c_str(), append_reply, &reply, &exception);
-  if (exception) {
+  int const result = call_command(handler, user, line.c_str(), append_reply, &reply, &exception);
+  if (exception != 0U) {
     logf("ERROR", "the mod crashed handling the command \"%s\" (exception 0x%08lx)", line.c_str(),
          exception);
     char error[96];
@@ -439,7 +448,7 @@ std::string run_mod_command(const std::string& line) {
     return error;
   }
   if (result != 0) {
-    return std::string("error: unknown command; host commands: ") + host_commands +
+    return std::string("error: unknown command; host commands: ") + kHostCommands +
            "; the mod doesn't know it either\n";
   }
   if (reply.empty() || reply.back() != '\n') reply += '\n';
@@ -447,19 +456,20 @@ std::string run_mod_command(const std::string& line) {
 }
 
 std::string run_command(const std::string& line) {
-  std::string command = line.substr(0, line.find(' '));
-  std::string argument = line.find(' ') == std::string::npos ? "" : line.substr(line.find(' ') + 1);
+  std::string const command = line.substr(0, line.find(' '));
+  std::string const argument =
+      line.find(' ') == std::string::npos ? "" : line.substr(line.find(' ') + 1);
 
   if (command == "status") {
-    std::lock_guard lock(mod_mutex);
-    size_t hook_count;
+    std::scoped_lock const lock(mod_mutex);
+    size_t hook_count = 0;
     {
-      std::lock_guard hooks_lock(hook_mutex);
+      std::scoped_lock const hooks_lock(hook_mutex);
       hook_count = hooks.size();
     }
-    bool commands;
+    bool commands = false;
     {
-      std::lock_guard handler_lock(command_mutex);
+      std::scoped_lock const handler_lock(command_mutex);
       commands = command_handler != nullptr;
     }
     char numbers[192];
@@ -473,8 +483,8 @@ std::string run_command(const std::string& line) {
            ",\"lastError\":" + json_string(last_error) + "}\n";
   }
   if (command == "reload" || command == "load") {
-    bool ok = command == "reload" ? reload() : load();
-    std::lock_guard lock(mod_mutex);
+    bool const ok = command == "reload" ? reload() : load();
+    std::scoped_lock const lock(mod_mutex);
     return ok ? "ok: generation " + std::to_string(generation - 1) + "\n"
               : "error: " + last_error + "\n";
   }
@@ -485,9 +495,9 @@ std::string run_command(const std::string& line) {
   if (command == "log") {
     size_t count = 50;
     if (!argument.empty()) count = std::strtoul(argument.c_str(), nullptr, 10);
-    std::lock_guard lock(log_mutex);
+    std::scoped_lock const lock(log_mutex);
     std::string out;
-    size_t start = recent.size() > count ? recent.size() - count : 0;
+    size_t const start = recent.size() > count ? recent.size() - count : 0;
     for (size_t i = start; i < recent.size(); ++i) out += recent[i] + "\n";
     return out;
   }
@@ -496,36 +506,39 @@ std::string run_command(const std::string& line) {
 
 void serve(SOCKET client) {
   DWORD timeout = 5000;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- Winsock takes options as char*
   setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
              sizeof timeout);
   std::string line;
-  char buffer[256];
+  std::array<char, 256> buffer{};
   while (line.find('\n') == std::string::npos && line.size() < 1024) {
-    int n = recv(client, buffer, sizeof buffer, 0);
+    int const n = recv(client, buffer.data(), static_cast<int>(buffer.size()), 0);
     if (n <= 0) break;
-    line.append(buffer, n);
+    line.append(buffer.data(), static_cast<size_t>(n));
   }
   line = line.substr(0, line.find('\n'));
   while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-  std::string reply = run_command(line);
+  std::string const reply = run_command(line);
   for (size_t sent = 0; sent < reply.size();) {
-    int n = send(client, reply.data() + sent, static_cast<int>(reply.size() - sent), 0);
+    int const n = send(client, &reply[sent], static_cast<int>(reply.size() - sent), 0);
     if (n <= 0) break;
-    sent += n;
+    sent += static_cast<size_t>(n);
   }
 }
 
-DWORD WINAPI server_thread(LPVOID) {
+DWORD WINAPI server_thread(LPVOID /*unused*/) {
   WSADATA wsa;
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return logf("ERROR", "WSAStartup failed"), 0;
-  SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  SOCKET const listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   BOOL exclusive = TRUE;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- Winsock takes options as char*
   setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
              sizeof exclusive);
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_port = htons(static_cast<u_short>(config.port));
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- the sockets API's address type
   if (bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0 ||
       listen(listener, 4) != 0) {
     logf("ERROR", "cannot listen on 127.0.0.1:%d (error %d)", config.port, WSAGetLastError());
@@ -534,7 +547,8 @@ DWORD WINAPI server_thread(LPVOID) {
   }
   logf("INFO", "commands on 127.0.0.1:%d", config.port);
   for (;;) {
-    SOCKET client = accept(listener, nullptr, nullptr);
+    SOCKET const client = accept(listener, nullptr, nullptr);
+    // NOLINTNEXTLINE(modernize-use-integer-sign-comparison) -- INVALID_SOCKET is (SOCKET)~0
     if (client == INVALID_SOCKET) continue;
     serve(client);
     closesocket(client);
@@ -544,21 +558,22 @@ DWORD WINAPI server_thread(LPVOID) {
 // --- startup ---
 
 void read_config() {
-  fs::path ini = self_dir / "hot-reload-host.ini";
-  wchar_t value[MAX_PATH];
-  GetPrivateProfileStringW(L"hot-reload", L"mod", L"", value, MAX_PATH, ini.c_str());
-  if (*value) config.mod = (self_dir / value).lexically_normal();
+  fs::path const ini = self_dir / "hot-reload-host.ini";
+  std::array<wchar_t, MAX_PATH> value{};
+  GetPrivateProfileStringW(L"hot-reload", L"mod", L"", value.data(), MAX_PATH, ini.c_str());
+  if (value[0] != L'\0') config.mod = (self_dir / value.data()).lexically_normal();
   config.port =
       static_cast<int>(GetPrivateProfileIntW(L"hot-reload", L"port", config.port, ini.c_str()));
   config.watch = GetPrivateProfileIntW(L"hot-reload", L"watch", 1, ini.c_str()) != 0;
-  if (!fs::exists(ini)) logf("WARN", "no %s: using defaults", narrow(ini).c_str());
+  std::error_code ec;
+  if (!fs::exists(ini, ec)) logf("WARN", "no %s: using defaults", narrow(ini).c_str());
 }
 
-DWORD WINAPI start(LPVOID) {
-  wchar_t path[MAX_PATH];
-  DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
+DWORD WINAPI startup_thread(LPVOID /*unused*/) {
+  std::array<wchar_t, MAX_PATH> path{};
+  DWORD const n = GetModuleFileNameW(self, path.data(), MAX_PATH);
   if (n == 0 || n >= MAX_PATH) return 0;
-  fs::path self_path(path);
+  fs::path const self_path(path.data());
   self_dir = self_path.parent_path();
   log_file = _wfsopen((self_dir / self_path.stem()).concat(L".log").c_str(), L"w", _SH_DENYWR);
 
@@ -567,19 +582,24 @@ DWORD WINAPI start(LPVOID) {
   if (MH_Initialize() != MH_OK) return logf("ERROR", "MinHook failed to initialize"), 0;
   load();
   // Both threads run until the process exits: nothing unloads the host.
-  if (config.port) CloseHandle(CreateThread(nullptr, 0, server_thread, nullptr, 0, nullptr));
+  // NOLINTBEGIN(bugprone-unsafe-functions) -- the host's threads live as long as the process
+  if (config.port != 0) CloseHandle(CreateThread(nullptr, 0, server_thread, nullptr, 0, nullptr));
   if (config.watch) CloseHandle(CreateThread(nullptr, 0, watch_thread, nullptr, 0, nullptr));
+  // NOLINTEND(bugprone-unsafe-functions)
   return 0;
 }
 
 }  // namespace
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+// NOLINTNEXTLINE(misc-use-internal-linkage,readability-identifier-naming) -- the loader's entry
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID /*unused*/) {
   if (reason == DLL_PROCESS_ATTACH) {
     self = module;
     DisableThreadLibraryCalls(module);
     // nothing else may happen under the loader lock: the work runs on its own thread
-    if (HANDLE thread = CreateThread(nullptr, 0, start, nullptr, 0, nullptr)) CloseHandle(thread);
+    // NOLINTNEXTLINE(bugprone-unsafe-functions) -- lives as long as the process, like its threads
+    if (HANDLE thread = CreateThread(nullptr, 0, startup_thread, nullptr, 0, nullptr))
+      CloseHandle(thread);
   }
   return TRUE;
 }

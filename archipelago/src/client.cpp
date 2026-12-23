@@ -8,13 +8,30 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
-#include <nlohmann/json.hpp>
+#include <optional>
 #include <set>
+#include <span>
+#include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
+#include <variant>
+#include <vector>
 
+#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
+
+#include "gml/archipelago/check_log.hpp"
+#include "gml/archipelago/item_list_cache.hpp"
+#include "gml/archipelago/items.hpp"
+#include "gml/archipelago/location_cache.hpp"
+#include "gml/archipelago/session.hpp"
 #include "text.hpp"
 
 namespace gml::archipelago {
@@ -23,8 +40,8 @@ namespace {
 using json = nlohmann::json;
 using Level = event::Log::Level;
 constexpr int kGoal = 30;  // ClientStatus.CLIENT_GOAL
-constexpr char kProbe[] = "gml_archipelago_probe";
-constexpr char kHintsMarker[] = "gml_archipelago_hints";
+constexpr const char* kProbe = "gml_archipelago_probe";
+constexpr const char* kHintsMarker = "gml_archipelago_hints";
 
 }  // namespace
 
@@ -34,7 +51,7 @@ struct Client::Impl {
     SessionConfig sc;
     sc.game = cfg.game;
     sc.uuid = cfg.uuid;
-    std::copy(std::begin(cfg.client_version), std::end(cfg.client_version), sc.client_version);
+    sc.client_version = cfg.client_version;
     sc.items_handling = 0b111;  // every item from the server: identity, replay and rollback need it
     sc.ca_file = cfg.ca_file;
     sc.data_package_dir = cfg.cache_dir;
@@ -42,7 +59,7 @@ struct Client::Impl {
     hooks.event = [this](SessionEvent& e) { return on_event(e); };
     hooks.slot = [this](const std::string& seed) { return slot_for(seed); };
     hooks.tick = [this] { tick(); };
-    std::lock_guard lock(m);  // the hooks wait for `session`
+    std::scoped_lock const lock(m);  // the hooks wait for `session`
     session.reset(new Session(std::move(sc), std::move(hooks)));
   }
 
@@ -60,7 +77,7 @@ struct Client::Impl {
   ItemLedger session_items;   // the connected slot's list; the tracker's copy only if it is the
                               // save's slot (else the save's cached list)
   ItemListCache items_cache;  // the session's list on disk (append-only)
-  std::pair<uint64_t, size_t> items_cached{~0ull, 0};  // the list items_cache was updated with
+  std::pair<uint64_t, size_t> items_cached{~0ULL, 0};  // the list items_cache was updated with
 
   // The current (or last) slot session, and what it learned.
   bool slot_connected = false;
@@ -76,7 +93,7 @@ struct Client::Impl {
   bool mismatch_reported = false;
   bool rollback_reported = false;  // event::ServerRollback emitted, not resolved yet
   // Check log entries a failed write left in memory are retried this often.
-  std::chrono::steady_clock::time_point next_log_retry{};
+  std::chrono::steady_clock::time_point next_log_retry;
   // Re-sync readiness. Every resend of the log starts a new round; during a rollback the tick
   // then sends Sync and a Get probe. MultiServer handles a client's packets in order and answers
   // Sync with the whole list as it is after the resent LocationChecks, sent before the probe's
@@ -98,7 +115,9 @@ struct Client::Impl {
   // ---------------------------------------------------------------- helpers (under m)
 
   void emit(Event e) { events.push_back(std::move(e)); }
-  void log_event(Level level, std::string text) { emit(event::Log{level, std::move(text)}); }
+  void log_event(Level level, std::string text) {
+    emit(event::Log{.level = level, .text = std::move(text)});
+  }
   void forward_log_warnings() {
     for (auto& w : log.take_warnings()) log_event(Level::Warning, std::move(w));
   }
@@ -151,7 +170,7 @@ struct Client::Impl {
     auto filled = locations.fill_names(
         [this](int64_t item, const std::string& game) { return session->item_name(item, game); });
     std::string error;
-    if (filled && !locations.write(error)) log_event(Level::Warning, error);
+    if ((filled != 0U) && !locations.write(error)) log_event(Level::Warning, error);
   }
 
   // The loaded bound save gets the server's list: the session's if it is the save's slot,
@@ -197,7 +216,7 @@ struct Client::Impl {
   // Writes the session's item list to disk when it changed.
   void cache_session_items() {
     if (!session_items.known() || session_slot < 0) return;
-    std::pair<uint64_t, size_t> now{session_items.generation(), session_items.items().size()};
+    std::pair<uint64_t, size_t> const now{session_items.generation(), session_items.items().size()};
     if (now == items_cached) return;
     items_cached = now;
     if (!items_cache.is_open()) items_cache.open(cfg.cache_dir, session_seed, session_slot);
@@ -224,14 +243,16 @@ struct Client::Impl {
         return false;
       case Save::Unbound:
       case Save::Proposed:
-        if (declined.count({session_seed, session_slot})) return false;
+        if (declined.contains({session_seed, session_slot})) return false;
         if (!cfg.confirm_bind) {
           bind();
           return false;
         }
         save = Save::Proposed;
-        emit(event::BindProposed{session_seed, session_slot, session_slot_name,
-                                 log.checks().size()});
+        emit(event::BindProposed{.seed = session_seed,
+                                 .slot = session_slot,
+                                 .slot_name = session_slot_name,
+                                 .unbound_checks = log.checks().size()});
         return false;
       case Save::Bound:
         break;
@@ -250,12 +271,16 @@ struct Client::Impl {
   void report_mismatch(event::BindingProblem::Kind kind, const std::string& seed, int slot) {
     if (mismatch_reported) return;
     mismatch_reported = true;
-    emit(event::BindingProblem{kind, binding().seed, seed, binding().slot, slot});
+    emit(event::BindingProblem{.kind = kind,
+                               .save_seed = binding().seed,
+                               .server_seed = seed,
+                               .save_slot = binding().slot,
+                               .server_slot = slot});
   }
 
   // An unbound save meets its slot: bind it, and merge its own log into the slot's.
   void bind() {
-    CheckLog unbound = std::move(log);
+    CheckLog const unbound = std::move(log);
     log = CheckLog();
     SaveBinding b = binding();
     b.seed = session_seed;
@@ -274,8 +299,8 @@ struct Client::Impl {
     tracker.load(b);
     save = Save::Bound;
     mismatch_reported = rollback_reported = false;
-    open_log(LogOwner{b.seed, b.slot, b.slot_name, {}});
-    size_t merged = unbound.is_open() ? log.merge_from(unbound) : 0;
+    open_log(LogOwner{.seed = b.seed, .slot = b.slot, .slot_name = b.slot_name, .save_id = {}});
+    size_t const merged = unbound.is_open() ? log.merge_from(unbound) : 0;
     forward_log_warnings();
     // The unbound log is renamed, never deleted: it shows which slot its checks went to.
     std::error_code ec;
@@ -294,7 +319,7 @@ struct Client::Impl {
     }
     load_locations(b.seed, b.slot);
     attach_item_list();
-    emit(event::SaveBound{b, merged});
+    emit(event::SaveBound{.binding = b, .merged_checks = merged});
     recheck();
   }
 
@@ -312,9 +337,10 @@ struct Client::Impl {
       if (!rollback_reported) {
         rollback_reported = true;
         cache_session_items();  // keep the old list on disk before looking for it
-        emit(event::ServerRollback{binding().applied_count,
-                                   static_cast<int64_t>(tracker.ledger().items().size()),
-                                   old_list().has_value()});
+        emit(event::ServerRollback{
+            .save_items = binding().applied_count,
+            .server_items = static_cast<int64_t>(tracker.ledger().items().size()),
+            .resync_available = old_list().has_value()});
       }
     } else if (verdict == ItemTracker::Verdict::Ok && rollback_reported) {
       rollback_reported = false;
@@ -328,7 +354,7 @@ struct Client::Impl {
     auto ids = valid_ids(log.checks());
     ++resend_round;  // a rollback's re-sync waits for the server to process these
     resync_ready = false;
-    session->location_checks(std::move(ids));
+    session->location_checks(ids);
     if (log.has_goal()) session->status_update(kGoal);
   }
 
@@ -336,7 +362,7 @@ struct Client::Impl {
   std::vector<int64_t> valid_ids(const std::vector<int64_t>& ids) {
     std::vector<int64_t> out;
     for (auto id : ids) {
-      if (slot_locations.count(id)) {
+      if (slot_locations.contains(id)) {
         out.push_back(id);
       } else {
         log_event(Level::Warning,
@@ -349,7 +375,7 @@ struct Client::Impl {
   void emit_confirmed(int64_t location) {
     std::optional<LocationContents> contents;
     if (cache_is_saves()) contents = locations.lookup(location);
-    emit(event::CheckConfirmed{location, std::move(contents)});
+    emit(event::CheckConfirmed{.location = location, .contents = std::move(contents)});
   }
   void release_confirms() {
     names_pending = false;
@@ -369,7 +395,7 @@ struct Client::Impl {
       release_confirms();
       return;
     }
-    session->request_data_package(std::move(fetch));
+    session->request_data_package(fetch);
   }
 
   std::string hints_key() const {
@@ -387,7 +413,7 @@ struct Client::Impl {
   // ---------------------------------------------------------------- session hooks
 
   std::optional<std::string> slot_for(const std::string& seed) {
-    std::lock_guard lock(m);
+    std::scoped_lock const lock(m);
     if (save == Save::Bound && binding().seed != seed) {
       report_mismatch(event::BindingProblem::Kind::SeedMismatch, seed, -1);
       return std::nullopt;  // never send one multiworld's checks to another
@@ -397,7 +423,7 @@ struct Client::Impl {
 
   // Returns false: the client passes on what the mod sees itself.
   bool on_event(SessionEvent& e) {
-    std::lock_guard lock(m);
+    std::scoped_lock const lock(m);
     std::visit(
         [&](auto& ev) {
           using T = std::decay_t<decltype(ev)>;
@@ -405,8 +431,6 @@ struct Client::Impl {
             on_slot_connected(ev);
           } else if constexpr (std::is_same_v<T, event::Disconnected>) {
             on_disconnected();
-          } else if constexpr (std::is_same_v<T, event::Refused>) {
-            emit(std::move(ev));
           } else if constexpr (std::is_same_v<T, event::ItemsReceived>) {
             on_items(ev);
           } else if constexpr (std::is_same_v<T, event::LocationInfo>) {
@@ -425,7 +449,7 @@ struct Client::Impl {
           } else if constexpr (std::is_same_v<T, event::RoomInfo>) {
             // the slot to connect is decided in slot_for()
           } else {
-            emit(std::move(ev));  // PrintJSON, Bounced, Log
+            emit(std::move(ev));  // Refused, PrintJSON, Bounced, Log
           }
         },
         e);
@@ -433,13 +457,13 @@ struct Client::Impl {
   }
 
   void tick() {
-    std::lock_guard lock(m);
+    std::scoped_lock const lock(m);
     if (frame_dirty) {
       frame_dirty = false;
       announce_items();
       cache_session_items();
     }
-    if (log.unwritten() && std::chrono::steady_clock::now() >= next_log_retry) {
+    if ((log.unwritten() != 0U) && std::chrono::steady_clock::now() >= next_log_retry) {
       next_log_retry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
       log.retry_writes();
       forward_log_warnings();
@@ -458,13 +482,13 @@ struct Client::Impl {
     if (!slot_connected || !hints_known || hints_wanted.empty()) return;
     std::vector<int64_t> ids;
     for (auto id : std::exchange(hints_wanted, {})) {
-      if (!slot_locations.count(id)) {
+      if (!slot_locations.contains(id)) {
         log_event(Level::Warning,
                   "location " + std::to_string(id) + " is not one of this slot's; not hinted");
         continue;
       }
-      if (server_hints.count(id) || server_checked.count(id) || log.has_check(id) ||
-          hints_requested.count(id)) {
+      if (server_hints.contains(id) || server_checked.contains(id) || log.has_check(id) ||
+          hints_requested.contains(id)) {
         continue;
       }
       ids.push_back(id);
@@ -473,7 +497,7 @@ struct Client::Impl {
     if (ids.empty()) return;
     log_event(Level::Info,
               "asking the server to hint " + std::to_string(ids.size()) + " locations");
-    session->location_scouts(std::move(ids), 2);
+    session->location_scouts(ids, 2);
   }
 
   void on_disconnected() {
@@ -483,7 +507,7 @@ struct Client::Impl {
     hints_requested.clear();
     scout_pending = false;
     release_confirms();  // with what is known
-    bool was = std::exchange(slot_connected, false);
+    bool const was = std::exchange(slot_connected, false);
     if (was) emit(event::Disconnected{});
   }
 
@@ -491,7 +515,7 @@ struct Client::Impl {
     if (c.seed != session_seed || c.slot != session_slot) {  // another room or slot
       session_items.reset();
       items_cache = ItemListCache();
-      items_cached = {~0ull, 0};
+      items_cached = {~0ULL, 0};
       server_checked.clear();
       server_hints.clear();
       mismatch_reported = rollback_reported = false;
@@ -508,7 +532,7 @@ struct Client::Impl {
     slot_locations = {c.checked_locations.begin(), c.checked_locations.end()};
     slot_locations.insert(c.missing_locations.begin(), c.missing_locations.end());
     load_locations(c.seed, c.slot);
-    bool reconnect = evaluate_save();
+    bool const reconnect = evaluate_save();
     if (session_matches_save()) tracker.use_live_list(session_items);
     emit(std::move(c));
     frame_dirty = true;
@@ -529,9 +553,14 @@ struct Client::Impl {
     std::vector<LocationContents> entries;
     for (const auto& i : info.items) {
       auto game = session->player_game(i.receiver);
-      entries.push_back({i.location, i.item, i.receiver, i.flags, i.receiver == session_slot,
-                         session->item_name(i.item, game).value_or(""),
-                         session->player_name(i.receiver), game});
+      entries.push_back({.location = i.location,
+                         .item = i.item,
+                         .player = i.receiver,
+                         .flags = i.flags,
+                         .own_world = i.receiver == session_slot,
+                         .item_name = session->item_name(i.item, game).value_or(""),
+                         .player_name = session->player_name(i.receiver),
+                         .game = game});
     }
     load_locations(session_seed, session_slot);
     std::string error;
@@ -588,7 +617,7 @@ struct Client::Impl {
 
   void on_items(const event::ItemsReceived& r) {
     if (r.items.empty()) return;
-    bool sync = session_items.on_received(r.index, r.items) == ItemLedger::Result::NeedSync;
+    bool const sync = session_items.on_received(r.index, r.items) == ItemLedger::Result::NeedSync;
     if (session_matches_save() && tracker.ledger().live()) tracker.on_received(r.index, r.items);
     frame_dirty = true;
     if (sync) {
@@ -603,7 +632,7 @@ struct Client::Impl {
       session->connect_slot();  // a seed mismatch may have held the slot connection back
       return;
     }
-    bool reconnect = evaluate_save();
+    bool const reconnect = evaluate_save();
     if (session_matches_save()) attach_item_list();
     recheck();
     if (reconnect) {
@@ -620,7 +649,7 @@ Client::Client(Config config) : impl_(std::make_unique<Impl>(std::move(config)))
 Client::~Client() = default;
 
 void Client::connect(std::string server, std::string slot_name, std::string password) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   impl_->slot_name = slot_name;
   impl_->declined.clear();
   impl_->session->connect(std::move(server), std::move(slot_name), std::move(password));
@@ -631,7 +660,7 @@ void Client::disconnect() { impl_->session->disconnect(); }
 ConnectionState Client::state() const { return impl_->session->state(); }
 
 void Client::load_save(const SaveBinding& b) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   SaveBinding binding = b;
   if (binding.save_id.empty()) {
@@ -643,31 +672,32 @@ void Client::load_save(const SaveBinding& b) {
   i.mismatch_reported = i.rollback_reported = false;
   if (binding.bound()) {
     i.save = Impl::Save::Bound;
-    i.open_log(LogOwner{binding.seed, binding.slot, binding.slot_name, {}});
+    i.open_log(LogOwner{
+        .seed = binding.seed, .slot = binding.slot, .slot_name = binding.slot_name, .save_id = {}});
     i.load_locations(binding.seed, binding.slot);
     i.attach_item_list();
     i.grant_logged_pickups();  // own-world items from logged checks the save doesn't have
     i.announce_items();
   } else {
     i.save = Impl::Save::Unbound;
-    i.open_log(LogOwner{{}, -1, {}, binding.save_id});
+    i.open_log(LogOwner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = binding.save_id});
   }
   i.on_save_changed();
 }
 
 void Client::unload_save() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   impl_->save = Impl::Save::None;
   impl_->tracker.load(SaveBinding());
 }
 
 SaveBinding Client::binding() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   return impl_->binding();
 }
 
 void Client::confirm_bind() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save != Impl::Save::Proposed || !i.slot_connected) return;
   i.bind();
@@ -675,7 +705,7 @@ void Client::confirm_bind() {
 }
 
 void Client::decline_bind() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save != Impl::Save::Proposed || !i.slot_connected) return;
   i.declined.insert({i.session_seed, i.session_slot});
@@ -683,14 +713,14 @@ void Client::decline_bind() {
 }
 
 std::vector<Event> Client::poll() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   return std::exchange(impl_->events, {});
 }
 
 // The tracker only offers server entries from a live list of the save's own slot (see
 // attach_item_list); a cached list only backs pickup grants.
 ItemBatch Client::pending_items(size_t max) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save != Impl::Save::Bound || i.frame_dirty) return {};
   auto batch = i.tracker.take(max);
@@ -702,74 +732,74 @@ ItemBatch Client::pending_items(size_t max) {
 }
 
 size_t Client::pending_count() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   if (impl_->save != Impl::Save::Bound) return 0;
   return impl_->tracker.pending();
 }
 
 bool Client::mark_applied(int64_t index) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   if (impl_->save != Impl::Save::Bound) return false;
   return impl_->tracker.mark_applied(index);
 }
 
 bool Client::mark_held(int64_t index, HoldKind kind, std::string reason) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   if (impl_->save != Impl::Save::Bound) return false;
   return impl_->tracker.mark_held(index, kind, std::move(reason));
 }
 
 void Client::retry_held() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   impl_->tracker.retry_held();
 }
 
 bool Client::mark_found(int64_t location) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   if (impl_->save != Impl::Save::Bound) return false;
   return impl_->tracker.mark_found(location);
 }
 
 std::vector<HeldItem> Client::held_items() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   std::vector<HeldItem> out;
   const auto& items = i.tracker.ledger().items();
-  bool known = i.save == Impl::Save::Bound && i.tracker.verify() == ItemTracker::Verdict::Ok;
+  bool const known = i.save == Impl::Save::Bound && i.tracker.verify() == ItemTracker::Verdict::Ok;
   for (const auto& h : i.binding().held) {
-    Item item{h.index};
-    if (known && h.index < static_cast<int64_t>(items.size())) {
+    Item item{.index = h.index};
+    if (known && std::cmp_less(h.index, items.size())) {
       item = items[static_cast<size_t>(h.index)];
     }
-    out.push_back({item, h.kind, h.reason});
+    out.push_back({.item = item, .kind = h.kind, .reason = h.reason});
   }
   return out;
 }
 
 bool Client::received(int64_t index) const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   return impl_->binding().received(index);
 }
 
 std::vector<Item> Client::received_items() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save != Impl::Save::Bound || i.tracker.verify() != ItemTracker::Verdict::Ok) return {};
   return i.tracker.ledger().items();
 }
 
 bool Client::server_rollback() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   return impl_->rollback_reported;
 }
 
 ResyncPreview Client::preview_resync() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   return impl_->plan().preview;
 }
 
 ResyncPreview Client::resync() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   auto plan = i.plan();
   if (plan.preview.status != ResyncPreview::Status::Available) return plan.preview;
@@ -782,7 +812,7 @@ ResyncPreview Client::resync() {
 }
 
 CheckResult Client::check(int64_t location, OwnItem own_item) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save == Impl::Save::None) return CheckResult::NoSave;
   i.log.append_check(location, text::now_utc(), i.cfg.mod_version);  // before sending
@@ -807,7 +837,7 @@ CheckResult Client::check(int64_t location, OwnItem own_item) {
 }
 
 void Client::goal() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save == Impl::Save::None) return;
   i.log.append_goal(text::now_utc(), i.cfg.mod_version);
@@ -816,21 +846,21 @@ void Client::goal() {
 }
 
 bool Client::collected(int64_t location) const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   if (i.save == Impl::Save::None) return false;
   return i.log.has_check(location) ||
-         (i.session_matches_save() && i.server_checked.count(location));
+         (i.session_matches_save() && i.server_checked.contains(location));
 }
 
 std::vector<int64_t> Client::missing_locations() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   std::vector<int64_t> out;
   if (i.save != Impl::Save::Bound) return out;
   bool session = i.session_matches_save();
   auto missing = [&](int64_t id) {
-    if (!i.log.has_check(id) && !(session && i.server_checked.count(id))) out.push_back(id);
+    if (!i.log.has_check(id) && !(session && i.server_checked.contains(id))) out.push_back(id);
   };
   if (session) {
     for (auto id : i.slot_locations) missing(id);
@@ -841,15 +871,16 @@ std::vector<int64_t> Client::missing_locations() const {
 }
 
 std::vector<CheckInfo> Client::checks() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
   std::vector<CheckInfo> out;
   if (i.save == Impl::Save::None) return out;
-  bool session = i.session_matches_save();
+  bool const session = i.session_matches_save();
   for (const auto& e : i.log.entries()) {
     if (e.kind != LogEntry::Kind::Check) continue;
-    bool confirmed = i.log.confirmed(e.location) || (session && i.server_checked.count(e.location));
-    out.push_back({e.location, e.time, confirmed});
+    bool const confirmed =
+        i.log.confirmed(e.location) || (session && i.server_checked.contains(e.location));
+    out.push_back({.location = e.location, .time = e.time, .confirmed = confirmed});
   }
   return out;
 }
@@ -861,41 +892,38 @@ size_t Client::pending_check_count() const {
 }
 
 std::optional<LocationContents> Client::lookup(int64_t location) const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   if (!impl_->cache_is_saves()) return std::nullopt;
   return impl_->locations.lookup(location);
 }
 
 void Client::hint_locations(std::vector<int64_t> locations) {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   impl_->hints_wanted.insert(locations.begin(), locations.end());
 }
 
-std::optional<std::string> Client::item_name(int64_t item, std::string game) const {
+std::optional<std::string> Client::item_name(int64_t item, const std::string& game) const {
   return impl_->session->item_name(item, game.empty() ? impl_->cfg.game : game);
 }
-std::optional<std::string> Client::location_name(int64_t location, std::string game) const {
+std::optional<std::string> Client::location_name(int64_t location, const std::string& game) const {
   return impl_->session->location_name(location, game.empty() ? impl_->cfg.game : game);
 }
 std::string Client::player_name(int slot) const { return impl_->session->player_name(slot); }
 std::string Client::player_game(int slot) const { return impl_->session->player_game(slot); }
 
 void Client::say(std::string text) { impl_->session->say(std::move(text)); }
-void Client::set_tags(std::vector<std::string> tags) { impl_->session->set_tags(std::move(tags)); }
-void Client::bounce(std::string data_json, std::vector<std::string> games, std::vector<int> slots,
-                    std::vector<std::string> tags) {
-  impl_->session->bounce(std::move(data_json), std::move(games), std::move(slots), std::move(tags));
+void Client::set_tags(const std::vector<std::string>& tags) { impl_->session->set_tags(tags); }
+void Client::bounce(const std::string& data_json, const std::vector<std::string>& games,
+                    const std::vector<int>& slots, const std::vector<std::string>& tags) {
+  impl_->session->bounce(data_json, games, slots, tags);
 }
-void Client::get(std::vector<std::string> keys, std::string extras_json) {
-  impl_->session->get(std::move(keys), std::move(extras_json));
+void Client::get(const std::vector<std::string>& keys, const std::string& extras_json) {
+  impl_->session->get(keys, extras_json);
 }
-void Client::set(std::string key, std::string default_json, bool want_reply,
-                 std::string operations_json) {
-  impl_->session->set(std::move(key), std::move(default_json), want_reply,
-                      std::move(operations_json));
+void Client::set(std::string key, const std::string& default_json, bool want_reply,
+                 const std::string& operations_json) {
+  impl_->session->set(std::move(key), default_json, want_reply, operations_json);
 }
-void Client::set_notify(std::vector<std::string> keys) {
-  impl_->session->set_notify(std::move(keys));
-}
+void Client::set_notify(const std::vector<std::string>& keys) { impl_->session->set_notify(keys); }
 
 }  // namespace gml::archipelago

@@ -1,0 +1,9 @@
+# The fake game is a stand-in for a game: it prints, sleeps between frames and keeps its state in
+# globals the sample mod hooks. The root configuration's banned list without console output and
+# sleeps; keep the rest in step.
+InheritParentConfig: true
+Checks: >-
+  -cppcoreguidelines-pro-type-vararg,
+  -cppcoreguidelines-avoid-non-const-global-variables
+CheckOptions:
+  bugprone-unsafe-functions.CustomFunctions: "^::(CreateThread|_beginthreadex)$,a std::thread its owner joins,threads are owned and joined (docs/standards/threads.md);^::std::thread::detach$,a join in the owner,no detached threads (docs/standards/threads.md)"

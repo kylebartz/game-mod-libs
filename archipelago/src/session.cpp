@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -23,17 +24,24 @@
 #include <list>
 #include <map>
 #include <memory>
-#include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
+
+#include "gml/archipelago/items.hpp"
 #define WSWRAP_SEND_EXCEPTIONS  // as apclient.hpp would, had it included wswrap first
 #include <wswrap.hpp>           // before shlobj.h: winsock2.h must come before windows.h
 #ifdef _WIN32
 #include <shlobj.h>
+
 #include <sys/utime.h>
 #else
 #include <time.h>
@@ -42,28 +50,28 @@
 
 // apclientpp prints its notes to stdout/stderr; send them to our log instead.
 namespace gml::archipelago::detail {
-inline std::function<void(std::string)>& ap_log_sink() {
+static std::function<void(std::string)>& ap_log_sink() {
   thread_local std::function<void(std::string)> sink;
   return sink;
 }
-inline int ap_vlog(const char* format, va_list args) {
+static int ap_vlog(const char* format, va_list args) {
   char buf[1024];
   std::vsnprintf(buf, sizeof buf, format, args);
   std::string text = buf;
   while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
-  if (text.rfind("APClient: ", 0) == 0) text.erase(0, 10);
+  if (text.starts_with("APClient: ")) text.erase(0, 10);
   if (ap_log_sink()) ap_log_sink()(std::move(text));
   return 0;
 }
-inline int ap_printf(const char* format, ...) {
-  va_list args;
+static int ap_printf(const char* format, ...) {
+  va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
   va_start(args, format);
   ap_vlog(format, args);
   va_end(args);
   return 0;
 }
-inline int ap_fprintf(std::FILE*, const char* format, ...) {
-  va_list args;
+static int ap_fprintf(std::FILE* /*unused*/, const char* format, ...) {
+  va_list args;  // NOLINT(cppcoreguidelines-init-variables) -- va_start initialises it
   va_start(args, format);
   ap_vlog(format, args);
   va_end(args);
@@ -73,8 +81,10 @@ inline int ap_fprintf(std::FILE*, const char* format, ...) {
 
 #define AP_NO_SCHEMA
 #define AP_NO_DEFAULT_DATA_PACKAGE_STORE  // ours writes to SessionConfig::data_package_dir
+// NOLINTBEGIN(readability-identifier-naming) -- the redirect has to take the names it replaces
 #define printf ::gml::archipelago::detail::ap_printf
 #define fprintf ::gml::archipelago::detail::ap_fprintf
+// NOLINTEND(readability-identifier-naming)
 #include <apclient.hpp>
 #undef printf
 #undef fprintf
@@ -122,7 +132,7 @@ std::list<T> to_list(const std::vector<T>& v) {
   return {v.begin(), v.end()};
 }
 
-json parse_or(const std::string& text, json fallback) {
+json parse_or(const std::string& text, const json& fallback) {
   auto j = json::parse(text, nullptr, false);
   return j.is_discarded() ? fallback : j;
 }
@@ -136,10 +146,12 @@ struct Session::Impl {
     preload_own_package();
     io = std::thread([this] { run(); });
   }
+  Impl(const Impl&) = delete;
+  Impl& operator=(const Impl&) = delete;
 
   ~Impl() {
     {
-      std::lock_guard lock(m);
+      std::scoped_lock const lock(m);
       stopping = true;
     }
     cv.notify_all();
@@ -178,7 +190,7 @@ struct Session::Impl {
     Impl* impl;
     bool load(const std::string& game, const std::string& checksum, json& data) override {
       auto j = impl->read_package(game);
-      bool ok = j && (checksum.empty() || j->value("checksum", std::string()) == checksum);
+      bool const ok = j && (checksum.empty() || j->value("checksum", std::string()) == checksum);
       if (!ok) {
         impl->forget_names(game);  // a stale package's names would be wrong
         return false;
@@ -214,22 +226,22 @@ struct Session::Impl {
   }
   void learn_names(const std::string& game, const json& data) {
     Names n;
-    for (const char* key : {"item_name_to_id", "location_name_to_id"}) {
+    for (auto [key, to] :
+         {std::pair{"item_name_to_id", &n.items}, std::pair{"location_name_to_id", &n.locations}}) {
       auto it = data.find(key);
       if (it == data.end() || !it->is_object()) continue;
-      auto& to = key[0] == 'i' ? n.items : n.locations;
       for (const auto& [name, id] : it->items()) {
-        if (id.is_number_integer()) to[id.get<int64_t>()] = name;
+        if (id.is_number_integer()) (*to)[id.get<int64_t>()] = name;
       }
     }
     {
-      std::lock_guard lock(m);
+      std::scoped_lock const lock(m);
       names[game] = std::move(n);
     }
     package_games.push_back(game);
   }
   void forget_names(const std::string& game) {
-    std::lock_guard lock(m);
+    std::scoped_lock const lock(m);
     names.erase(game);
   }
   // Offline, the own game's names come from the last package on disk (checked against the
@@ -241,11 +253,13 @@ struct Session::Impl {
     }
   }
 
-  void log(Level level, std::string text) { frame.push_back(event::Log{level, std::move(text)}); }
+  void log(Level level, std::string text) {
+    frame.emplace_back(event::Log{.level = level, .text = std::move(text)});
+  }
 
   void post(std::function<void()> f) {
     {
-      std::lock_guard lock(m);
+      std::scoped_lock const lock(m);
       commands.push_back(std::move(f));
     }
     cv.notify_all();
@@ -254,7 +268,7 @@ struct Session::Impl {
   // Hands the frame's events to the hook, and queues what it keeps.
   void flush() {
     if (!package_games.empty()) {
-      frame.push_back(event::DataPackage{std::exchange(package_games, {})});
+      frame.emplace_back(event::DataPackage{std::exchange(package_games, {})});
     }
     auto events = std::exchange(frame, {});
     std::vector<SessionEvent> keep;
@@ -262,7 +276,7 @@ struct Session::Impl {
       if (!hooks.event || hooks.event(e)) keep.push_back(std::move(e));
     }
     if (keep.empty()) return;
-    std::lock_guard lock(m);
+    std::scoped_lock const lock(m);
     for (auto& e : keep) queue.push_back(std::move(e));
   }
 
@@ -271,7 +285,7 @@ struct Session::Impl {
   void run() {
     wswrap::wakeup_hook() = [this] {
       {
-        std::lock_guard lock(m);
+        std::scoped_lock const lock(m);
         woken = true;
       }
       cv.notify_all();
@@ -281,7 +295,9 @@ struct Session::Impl {
                            (extensions.empty() ? ", uncompressed (no permessage-deflate)"
                                                : ", extensions: " + extensions));
     };
-    detail::ap_log_sink() = [this](std::string text) { log(Level::Info, "apclientpp: " + text); };
+    detail::ap_log_sink() = [this](const std::string& text) {
+      log(Level::Info, "apclientpp: " + text);
+    };
     flush();
     for (;;) {
       std::deque<std::function<void()>> todo;
@@ -299,7 +315,7 @@ struct Session::Impl {
       if (hooks.tick) hooks.tick();
       flush();
     }
-    ap.reset();
+    ap = nullptr;
   }
 
   // apclientpp's sends throw when the socket is already closed (WSWRAP_SEND_EXCEPTIONS), which
@@ -315,13 +331,13 @@ struct Session::Impl {
   }
 
   void set_state(ConnectionState s) {
-    std::lock_guard lock(m);
+    std::scoped_lock const lock(m);
     state = s;
   }
 
   void make_connection() {
-    ap.reset();
-    if (slot_connected) frame.push_back(event::Disconnected{});
+    ap = nullptr;
+    if (slot_connected) frame.emplace_back(event::Disconnected{});
     slot_connected = false;
     set_state(ConnectionState::Disconnected);
     if (!want_connection || server.empty()) return;
@@ -338,20 +354,21 @@ struct Session::Impl {
       if (!error.empty()) log(Level::Info, "connection: " + error);
     });
     ap->set_socket_disconnected_handler([this] {
-      bool was = std::exchange(slot_connected, false);
+      bool const was = std::exchange(slot_connected, false);
       {
-        std::lock_guard lock(m);
+        std::scoped_lock const lock(m);
         if (state != ConnectionState::Refused) state = ConnectionState::Disconnected;
       }
-      if (was) frame.push_back(event::Disconnected{});
+      if (was) frame.emplace_back(event::Disconnected{});
     });
     ap->set_room_info_handler([this] {
-      frame.push_back(event::RoomInfo{ap->get_seed(), {}, ap->has_password()});
+      frame.emplace_back(
+          event::RoomInfo{.seed = ap->get_seed(), .games = {}, .password = ap->has_password()});
       send_connect();
     });
     ap->set_slot_refused_handler([this](const std::list<std::string>& errors) {
       set_state(ConnectionState::Refused);
-      frame.push_back(event::Refused{{errors.begin(), errors.end()}});
+      frame.emplace_back(event::Refused{{errors.begin(), errors.end()}});
     });
     ap->set_slot_connected_handler([this](const json& slot_data) { on_slot_connected(slot_data); });
     ap->set_items_received_handler([this](const std::list<APClient::NetworkItem>& received) {
@@ -359,16 +376,22 @@ struct Session::Impl {
       event::ItemsReceived e;
       e.index = received.front().index;
       for (const auto& i : received)
-        e.items.push_back({i.index, i.item, i.location, i.player, i.flags});
-      frame.push_back(std::move(e));
+        e.items.push_back({.index = i.index,
+                           .item = i.item,
+                           .location = i.location,
+                           .player = i.player,
+                           .flags = i.flags});
+      frame.emplace_back(std::move(e));
     });
     ap->set_location_info_handler([this](const std::list<APClient::NetworkItem>& items) {
       event::LocationInfo e;
-      for (const auto& i : items) e.items.push_back({i.location, i.item, i.player, i.flags});
-      frame.push_back(std::move(e));
+      for (const auto& i : items)
+        e.items.push_back(
+            {.location = i.location, .item = i.item, .receiver = i.player, .flags = i.flags});
+      frame.emplace_back(std::move(e));
     });
     ap->set_location_checked_handler([this](const std::list<int64_t>& locations) {
-      frame.push_back(event::LocationsChecked{{locations.begin(), locations.end()}});
+      frame.emplace_back(event::LocationsChecked{{locations.begin(), locations.end()}});
     });
     ap->set_print_json_handler([this](const json& command) { on_print(command); });
     ap->set_bounced_handler([this](const json& packet) {
@@ -377,18 +400,19 @@ struct Session::Impl {
       e.slots = packet.value("slots", std::vector<int>{});
       e.tags = packet.value("tags", std::vector<std::string>{});
       e.data = packet.value("data", json::object()).dump();
-      frame.push_back(std::move(e));
+      frame.emplace_back(std::move(e));
     });
     ap->set_retrieved_handler([this](const std::map<std::string, json>& keys, const json& message) {
       event::Retrieved e;
       for (const auto& [k, v] : keys) e.keys[k] = v.dump();
       e.packet = message.dump();
-      frame.push_back(std::move(e));
+      frame.emplace_back(std::move(e));
     });
     ap->set_set_reply_handler([this](const json& command) {
-      frame.push_back(event::SetReply{command.value("key", std::string()),
-                                      command.value("value", json()).dump(),
-                                      command.value("original_value", json()).dump()});
+      frame.emplace_back(
+          event::SetReply{.key = command.value("key", std::string()),
+                          .value = command.value("value", json()).dump(),
+                          .original_value = command.value("original_value", json()).dump()});
     });
   }
 
@@ -399,17 +423,18 @@ struct Session::Impl {
     if (!name) return;
     std::list<std::string> t;
     {
-      std::lock_guard lock(m);
+      std::scoped_lock const lock(m);
       t = to_list(tags);
     }
-    APClient::Version version{cfg.client_version[0], cfg.client_version[1], cfg.client_version[2]};
+    APClient::Version const version{
+        .ma = cfg.client_version[0], .mi = cfg.client_version[1], .build = cfg.client_version[2]};
     ap->ConnectSlot(*name, password, cfg.items_handling, t, version);
   }
 
   void on_slot_connected(const json& slot_data) {
     slot_connected = true;
     {
-      std::lock_guard lock(m);
+      std::scoped_lock const lock(m);
       state = ConnectionState::Connected;
       players.clear();
       int last = 0;
@@ -431,13 +456,13 @@ struct Session::Impl {
     }
     auto checked = ap->get_checked_locations();
     auto missing = ap->get_missing_locations();
-    frame.push_back(event::Connected{ap->get_team_number(),
-                                     ap->get_player_number(),
-                                     ap->get_seed(),
-                                     ap->get_slot(),
-                                     slot_data.dump(),
-                                     {checked.begin(), checked.end()},
-                                     {missing.begin(), missing.end()}});
+    frame.emplace_back(event::Connected{.team = ap->get_team_number(),
+                                        .slot = ap->get_player_number(),
+                                        .seed = ap->get_seed(),
+                                        .slot_name = ap->get_slot(),
+                                        .slot_data = slot_data.dump(),
+                                        .checked_locations = {checked.begin(), checked.end()},
+                                        .missing_locations = {missing.begin(), missing.end()}});
   }
 
   // PrintJSON is read here rather than through apclientpp's PrintJSONArgs, which reads
@@ -450,15 +475,21 @@ struct Session::Impl {
     if (data != command.end() && !data->is_null()) {
       if (!data->is_array()) throw std::runtime_error("PrintJSON: data is not a list");
       for (const auto& n : *data) {
-        e.parts.push_back({n.value("type", std::string()), n.value("text", std::string()),
-                           n.value("color", std::string()), n.value("player", 0),
-                           n.value("flags", 0U), n.value("hint_status", 0U)});
+        e.parts.push_back({.type = n.value("type", std::string()),
+                           .text = n.value("text", std::string()),
+                           .color = n.value("color", std::string()),
+                           .player = n.value("player", 0),
+                           .flags = n.value("flags", 0U),
+                           .hint_status = n.value("hint_status", 0U)});
       }
     }
     if (auto it = command.find("receiving"); it != command.end()) e.receiving = it->get<int>();
     if (auto it = command.find("item"); it != command.end()) {
-      e.item = Item{-1, it->value("item", int64_t{0}), it->value("location", int64_t{0}),
-                    it->value("player", 0), it->value("flags", 0U)};
+      e.item = Item{.index = -1,
+                    .item = it->value("item", int64_t{0}),
+                    .location = it->value("location", int64_t{0}),
+                    .player = it->value("player", 0),
+                    .flags = it->value("flags", 0U)};
     }
     if (auto it = command.find("found"); it != command.end()) e.found = it->get<bool>();
     if (auto it = command.find("team"); it != command.end()) e.team = it->get<int>();
@@ -470,7 +501,7 @@ struct Session::Impl {
     if (auto it = command.find("tags"); it != command.end()) {
       e.tags = it->get<std::vector<std::string>>();
     }
-    frame.push_back(std::move(e));
+    frame.emplace_back(std::move(e));
   }
 
   // Runs `f` with the connection if the slot is connected.
@@ -509,21 +540,21 @@ void Session::connect_slot() {
 }
 
 ConnectionState Session::state() const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   return impl_->state;
 }
 
 std::vector<SessionEvent> Session::poll() {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   return std::exchange(impl_->queue, {});
 }
 
-void Session::location_checks(std::vector<int64_t> locations) {
+void Session::location_checks(const std::vector<int64_t>& locations) {
   if (locations.empty()) return;
   impl_->when_connected([l = to_list(locations)](APClient& ap) { ap.LocationChecks(l); });
 }
 
-void Session::location_scouts(std::vector<int64_t> locations, int create_as_hint) {
+void Session::location_scouts(const std::vector<int64_t>& locations, int create_as_hint) {
   if (locations.empty()) return;
   impl_->when_connected([l = to_list(locations), create_as_hint](APClient& ap) {
     ap.LocationScouts(l, create_as_hint);
@@ -539,39 +570,40 @@ void Session::say(std::string text) {
   impl_->when_connected([text = std::move(text)](APClient& ap) { ap.Say(text); });
 }
 
-void Session::set_tags(std::vector<std::string> tags) {
+void Session::set_tags(const std::vector<std::string>& tags) {
   {
-    std::lock_guard lock(impl_->m);
+    std::scoped_lock const lock(impl_->m);
     impl_->tags = tags;
   }
   impl_->when_connected([t = to_list(tags)](APClient& ap) { ap.ConnectUpdate(false, 0, true, t); });
 }
 
-void Session::bounce(std::string data_json, std::vector<std::string> games, std::vector<int> slots,
-                     std::vector<std::string> tags) {
+void Session::bounce(const std::string& data_json, const std::vector<std::string>& games,
+                     const std::vector<int>& slots, const std::vector<std::string>& tags) {
   impl_->when_connected([data = parse_or(data_json, json::object()), g = to_list(games),
                          s = to_list(slots),
                          t = to_list(tags)](APClient& ap) { ap.Bounce(data, g, s, t); });
 }
 
-void Session::get(std::vector<std::string> keys, std::string extras_json) {
+void Session::get(const std::vector<std::string>& keys, const std::string& extras_json) {
   impl_->when_connected([k = to_list(keys), extras = parse_or(extras_json, json::object())](
                             APClient& ap) { ap.Get(k, extras); });
 }
 
-void Session::set(std::string key, std::string default_json, bool want_reply,
-                  std::string operations_json) {
+void Session::set(std::string key, const std::string& default_json, bool want_reply,
+                  const std::string& operations_json) {
   impl_->when_connected([key = std::move(key), dflt = parse_or(default_json, json()), want_reply,
                          ops = parse_or(operations_json, json::array())](APClient& ap) {
     std::list<APClient::DataStorageOperation> list;
     for (const auto& op : ops) {
-      list.push_back({op.value("operation", std::string("replace")), op.value("value", json())});
+      list.push_back({.operation = op.value("operation", std::string("replace")),
+                      .value = op.value("value", json())});
     }
     ap.Set(key, dflt, want_reply, list);
   });
 }
 
-void Session::set_notify(std::vector<std::string> keys) {
+void Session::set_notify(const std::vector<std::string>& keys) {
   impl_->when_connected([k = to_list(keys)](APClient& ap) { ap.SetNotify(k); });
 }
 
@@ -579,7 +611,7 @@ void Session::sync() {
   impl_->when_connected([](APClient& ap) { ap.Sync(); });
 }
 
-void Session::request_data_package(std::vector<std::string> games) {
+void Session::request_data_package(const std::vector<std::string>& games) {
   if (games.empty()) return;
   impl_->post([impl = impl_.get(), g = to_list(games)] {
     if (impl->ap && impl->ap->get_state() >= APClient::State::ROOM_INFO)
@@ -588,7 +620,7 @@ void Session::request_data_package(std::vector<std::string> games) {
 }
 
 std::optional<std::string> Session::item_name(int64_t item, const std::string& game) const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto g = impl_->names.find(game);
   if (g == impl_->names.end()) return std::nullopt;
   auto it = g->second.items.find(item);
@@ -597,7 +629,7 @@ std::optional<std::string> Session::item_name(int64_t item, const std::string& g
 }
 
 std::optional<std::string> Session::location_name(int64_t location, const std::string& game) const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto g = impl_->names.find(game);
   if (g == impl_->names.end()) return std::nullopt;
   auto it = g->second.locations.find(location);
@@ -606,18 +638,18 @@ std::optional<std::string> Session::location_name(int64_t location, const std::s
 }
 
 bool Session::has_data_package(const std::string& game) const {
-  std::lock_guard lock(impl_->m);
-  return impl_->names.count(game) != 0;
+  std::scoped_lock const lock(impl_->m);
+  return impl_->names.contains(game);
 }
 
 std::string Session::player_name(int slot) const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto it = impl_->players.find(slot);
   return it == impl_->players.end() ? std::string() : it->second.first;
 }
 
 std::string Session::player_game(int slot) const {
-  std::lock_guard lock(impl_->m);
+  std::scoped_lock const lock(impl_->m);
   auto it = impl_->players.find(slot);
   return it == impl_->players.end() ? std::string() : it->second.second;
 }

@@ -8,6 +8,7 @@
 // as JSON text, so no JSON library is part of the interface.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -23,10 +24,10 @@
 namespace gml::archipelago {
 
 struct SessionConfig {
-  std::string game;                   // the apworld's game name, exactly
-  std::string uuid;                   // optional; reported to the server only
-  int client_version[3] = {0, 6, 8};  // the Archipelago version the mod supports
-  int items_handling = 0b111;         // as in Connect
+  std::string game;                               // the apworld's game name, exactly
+  std::string uuid;                               // optional; reported to the server only
+  std::array<int, 3> client_version = {0, 6, 8};  // the Archipelago version the mod supports
+  int items_handling = 0b111;                     // as in Connect
   // TLS trust: "" picks the platform's roots (the Windows store, or a CA bundle elsewhere),
   // a path to a PEM bundle, or "NONE" to skip verification (testing only).
   std::string ca_file;
@@ -147,23 +148,24 @@ class Session {
   std::vector<SessionEvent> poll();
 
   // --- sends (queued for the I/O thread; dropped while not connected unless noted) ---
-  void location_checks(std::vector<int64_t> locations);
+  void location_checks(const std::vector<int64_t>& locations);
   // create_as_hint: 0 none, 1 hints, 2 hints, announcing only new ones.
-  void location_scouts(std::vector<int64_t> locations, int create_as_hint = 0);
+  void location_scouts(const std::vector<int64_t>& locations, int create_as_hint = 0);
   void status_update(int status);  // ClientStatus: 5 connected, 10 ready, 20 playing, 30 goal
   void say(std::string text);
   // Kept for later connections too; sent with ConnectUpdate when connected.
-  void set_tags(std::vector<std::string> tags);
-  void bounce(std::string data_json, std::vector<std::string> games = {},
-              std::vector<int> slots = {}, std::vector<std::string> tags = {});
-  void get(std::vector<std::string> keys, std::string extras_json = "{}");
-  void set(std::string key, std::string default_json, bool want_reply,
-           std::string operations_json);  // operations: [{"operation":"replace","value":...}]
-  void set_notify(std::vector<std::string> keys);
+  void set_tags(const std::vector<std::string>& tags);
+  void bounce(const std::string& data_json, const std::vector<std::string>& games = {},
+              const std::vector<int>& slots = {}, const std::vector<std::string>& tags = {});
+  void get(const std::vector<std::string>& keys, const std::string& extras_json = "{}");
+  void set(
+      std::string key, const std::string& default_json, bool want_reply,
+      const std::string& operations_json);  // operations: [{"operation":"replace","value":...}]
+  void set_notify(const std::vector<std::string>& keys);
   void sync();
   // Fetches these games' data packages (event::DataPackage when they arrive). Games whose
   // cached package matches the room's checksum are known from RoomInfo on without fetching.
-  void request_data_package(std::vector<std::string> games);
+  void request_data_package(const std::vector<std::string>& games);
 
   // --- what the session knows (empty / nullopt when it doesn't) ---
   std::optional<std::string> item_name(int64_t item, const std::string& game) const;

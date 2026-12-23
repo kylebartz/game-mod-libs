@@ -31,18 +31,19 @@ A rule lives in one of two places:
 
 | Check | Rule it holds | Where | Since |
 |---|---|---|---|
-| clang-format | formatting (Google style, 100 columns) | `.clang-format`, `task fmt` | now |
-| Compiler warnings | `/W4` (MSVC), `-Wall -Wextra` (gcc, clang), on our targets only, as errors in the strict presets (`task verify`); dependencies' headers are SYSTEM | `cmake/options.cmake` (`gml_options`) | now |
+| clang-format | formatting (Google style, 100 columns), includes sorted and grouped (`windows.h` first) | `.clang-format`, `task fmt` | now |
+| Compiler warnings | MSVC `/W4 /permissive-` and its extra level-4 list; clang and gcc `-Wall -Wextra` with `-Wshadow`, `-Wconversion`, `-Wold-style-cast`, `-Wformat=2` and the rest; on our targets only, as errors in the strict presets (`task verify`); dependencies' headers are SYSTEM | `cmake/options.cmake` (`gml_options`) | now |
 | CMake warnings | developer warnings are errors in the strict presets; uninitialised variables are reported | `CMakePresets.json` (`strict`) | now |
 | `task verify` | everything here, the same locally and in CI | `Taskfile.yaml`, CI runs it as is | now |
 | Pinned downloads | every dependency fetched with a hash | `URL_HASH` in the `CMakeLists.txt`; Renovate refreshes it | now |
-| clang-tidy | static analysis, naming ([naming](naming.md)), banned functions | `.clang-tidy` | #6 |
+| clang-tidy | static analysis, naming ([naming](naming.md)), cognitive complexity ([readability](readability.md)), exceptions escaping entry functions ([entry-points](entry-points.md)), banned functions (console output, sleeps, thread creation other than an owned `std::thread`, `detach`) | `.clang-tidy` (nested ones in `hot-reload/host`, `hot-reload/examples`, `archipelago/tests`), `task lint` | now |
+| Exception markers | every `NOLINT` and `std-exception` names its check or page and gives a reason (below) | `tools/check-markers.sh`, `task markers` | now |
 | gersemi | CMake formatting | `.gersemirc`, `task fmt` | now |
 
 ## Debt
 
 A check that is right for the code but still has findings is **debt**: it is listed in the
-check's configuration (`.clang-tidy`, once #6 lands) with its count and the change that will fix
+check's configuration (`.clang-tidy`, compiler warnings included) with its count and the change that will fix
 the findings, and turned on in that change, never in bulk. That list is the one place debt is
 recorded.
 

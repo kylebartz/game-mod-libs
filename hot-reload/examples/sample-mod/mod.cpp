@@ -4,8 +4,9 @@
 // command `bonus` on the host's port.
 #include <windows.h>
 
-#include <gml/mod.hpp>
 #include <string_view>
+
+#include <gml/mod.hpp>
 
 namespace {
 
@@ -30,8 +31,9 @@ bool on_command(std::string_view line, const gml::mod::Reply& reply) {
 
 bool on_init(gml::mod::Host& host) {
   counters = host.state<Counters>("sample-mod.counters");
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- GetProcAddress gives a FARPROC
   void* target = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(nullptr), "game_score"));
-  if (!counters || !target) {
+  if ((counters == nullptr) || (target == nullptr)) {
     host.error("game_score not found: this sample only works in fake-game.exe");
     return false;
   }

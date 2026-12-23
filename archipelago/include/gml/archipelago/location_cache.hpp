@@ -33,7 +33,7 @@ class LocationCache {
   static std::string format(std::string_view seed, int slot,
                             const std::vector<LocationContents>& entries);
   // nullopt if the text isn't a whole cache for this seed and slot.
-  static std::optional<std::vector<LocationContents>> parse(std::string_view text,
+  static std::optional<std::vector<LocationContents>> parse(std::string_view input,
                                                             std::string_view seed, int slot);
 
   // Reads the cache at `path`. False (and empty) if it is missing, damaged or for another slot.

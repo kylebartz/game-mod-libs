@@ -1,0 +1,13 @@
+# The test programs print their report (printf, so the vararg check is off here for good) and pace
+# their fake servers with sleeps; testing.md's rule on waits is held by review. The root
+# configuration's banned list without those two; keep the rest in step.
+InheritParentConfig: true
+Checks: >-
+  -cppcoreguidelines-pro-type-vararg
+# The library headers are checked with the library's sources.
+HeaderFilterRegex: ".*/archipelago/tests/.*"
+CheckOptions:
+  # The tests' worst function: smoke.cpp's main, the smoke test's script; lowered as it is split,
+  # never raised.
+  readability-function-cognitive-complexity.Threshold: 198
+  bugprone-unsafe-functions.CustomFunctions: "^::(CreateThread|_beginthreadex)$,a std::thread its owner joins,threads are owned and joined (docs/standards/threads.md);^::std::thread::detach$,a join in the owner,no detached threads (docs/standards/threads.md)"

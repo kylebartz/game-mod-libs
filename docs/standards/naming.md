@@ -22,7 +22,7 @@ A name is right when the line that uses it reads as a sentence:
   `slot_data`, `HMODULE`), so a reader can search for them in the protocol documentation.
 - **Public names are API.** Renaming a public type, function or target is an incompatible change
   (AGENTS.md, "Public headers are an API").
-- **Spelling convention** (to be checked by clang-tidy's `readability-identifier-naming`, #6):
+- **Spelling convention** (checked by clang-tidy's `readability-identifier-naming`; a macro's `GML_` prefix by review):
 
   | Kind | Style | Example |
   |---|---|---|

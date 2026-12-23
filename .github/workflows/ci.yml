@@ -1,8 +1,8 @@
 # Runs `task verify` on each platform, and nothing else: on Windows with MSVC (the build with
-# warnings as errors, the unit and fake-server tests, the hot-reload test), on Linux in
-# `nix develop .#native` (the format check, the native build and its tests, and the smoke test
-# against a real Archipelago server from nixpkgs). Actions are pinned to a commit, with the
-# release in a comment.
+# warnings as errors, the unit and fake-server tests, the hot-reload test), on Linux in the Nix
+# dev shell (the format check, clang-tidy on the cross build, the marker check, the native build
+# and its tests, and the smoke test against a real Archipelago server from nixpkgs). Actions are
+# pinned to a commit, with the release in a comment.
 name: CI
 
 on:
@@ -41,10 +41,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # The dev shell's Windows SDK is unfree, so no public binary cache has it: keep the store.
+      # Restored here and saved at the end even if a step fails, so the download isn't repeated.
+      - name: Restore the Nix store
+        id: nix-cache
+        uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
       - name: Cache FetchContent downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: build/native/_deps
+          path: |
+            build/native/_deps
+            build/cross-strict/_deps
           key: fetchcontent-linux-${{ hashFiles('**/CMakeLists.txt') }}
+      - name: Dev shell
+        run: nix develop -c true
       - name: Verify
-        run: nix develop .#native -c task verify
+        run: nix develop -c task verify
+      - name: Save the Nix store
+        if: always() && steps.nix-cache.outputs.hit-primary-key != 'true'
+        uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          gc-max-store-size-linux: 8G

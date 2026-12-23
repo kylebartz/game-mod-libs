@@ -1,7 +1,16 @@
 #include "gml/archipelago/check_log.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "text.hpp"
 
@@ -10,7 +19,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr char kMagic[] = "archipelago-checks";
+constexpr const char* kMagic = "archipelago-checks";
 
 // Line two: "seed <seed> slot <n> name <rest of line>" or "save <id>".
 bool parse_owner(std::string_view line, LogOwner& out) {
@@ -26,7 +35,7 @@ bool parse_owner(std::string_view line, LogOwner& out) {
   }
   auto seed = text::decode(words[1]);
   if (!seed || seed->empty() || !text::parse_int(words[3], out.slot)) return false;
-  size_t name_at = static_cast<size_t>(words[5].data() - line.data());
+  auto const name_at = static_cast<size_t>(words[5].data() - line.data());
   auto name = text::decode(line.substr(name_at));
   if (!name) return false;
   out.seed = *seed;
@@ -42,8 +51,8 @@ std::optional<LogEntry> parse_entry(std::string_view line, std::string& error) {
     return std::nullopt;
   };
   if (words[0] == "check" || words[0] == "confirmed") {
-    bool check = words[0] == "check";
-    if (words.size() < (check ? 4u : 3u)) {
+    bool const check = words[0] == "check";
+    if (words.size() < (check ? 4U : 3U)) {
       return check ? fail("check needs <location> <time> <mod version>")
                    : fail("confirmed needs <location> <time>");
     }
@@ -92,14 +101,14 @@ std::string CheckLog::merged_file_name(std::string_view save_id, std::string_vie
 }
 
 std::string CheckLog::format_header(const LogOwner& o) {
-  std::string head = std::string(kMagic) + " " + std::to_string(kVersion) + "\n";
+  std::string const head = std::string(kMagic) + " " + std::to_string(kVersion) + "\n";
   if (o.unbound()) return head + "save " + text::encode(o.save_id) + "\n";
   return head + "seed " + text::encode(o.seed) + " slot " + std::to_string(o.slot) + " name " +
          text::encode(o.slot_name, true) + "\n";
 }
 
 std::string CheckLog::format_entry(const LogEntry& e) {
-  std::string version = text::encode(e.mod_version.empty() ? "unknown" : e.mod_version);
+  std::string const version = text::encode(e.mod_version.empty() ? "unknown" : e.mod_version);
   switch (e.kind) {
     case LogEntry::Kind::Goal:
       return "goal " + e.time + " " + version + "\n";
@@ -141,10 +150,10 @@ ParsedLog CheckLog::parse(std::string_view input) {
   }
 
   for (size_t i = 2; i < lines.size(); ++i) {
-    std::string_view line = lines[i];
+    std::string_view const line = lines[i];
     auto words = text::split_words(line);
     if (words.empty() || words[0][0] == '#') continue;
-    bool last_unterminated = i + 1 == lines.size() && !out.ends_with_newline;
+    bool const last_unterminated = i + 1 == lines.size() && !out.ends_with_newline;
     std::string error;
     std::optional<LogEntry> entry;
     if (!text::valid_utf8(line)) {
@@ -174,7 +183,7 @@ CheckLog::OpenResult CheckLog::open(const fs::path& path, const LogOwner& owner)
   if (!fs::exists(path, ec)) {
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
     std::FILE* f = text::open_file(path, "wb");
-    if (!f || !text::write_all(f, format_header(owner))) {
+    if ((f == nullptr) || !text::write_all(f, format_header(owner))) {
       error_ = "can't create " + path.string();
       return OpenResult::Failed;
     }
@@ -229,14 +238,20 @@ bool CheckLog::remember(const LogEntry& e) {
 }
 
 bool CheckLog::append_check(int64_t location, std::string_view time, std::string_view mod_version) {
-  LogEntry e{LogEntry::Kind::Check, location, std::string(time), std::string(mod_version)};
+  LogEntry const e{.kind = LogEntry::Kind::Check,
+                   .location = location,
+                   .time = std::string(time),
+                   .mod_version = std::string(mod_version)};
   if (!remember(e)) return false;
   write({e});
   return true;
 }
 
 bool CheckLog::append_goal(std::string_view time, std::string_view mod_version) {
-  LogEntry e{LogEntry::Kind::Goal, 0, std::string(time), std::string(mod_version)};
+  LogEntry const e{.kind = LogEntry::Kind::Goal,
+                   .location = 0,
+                   .time = std::string(time),
+                   .mod_version = std::string(mod_version)};
   if (!remember(e)) return false;
   write({e});
   return true;
@@ -245,7 +260,10 @@ bool CheckLog::append_goal(std::string_view time, std::string_view mod_version) 
 size_t CheckLog::append_confirmed(std::span<const int64_t> locations, std::string_view time) {
   std::vector<LogEntry> added;
   for (auto id : locations) {
-    LogEntry e{LogEntry::Kind::Confirmed, id, std::string(time), {}};
+    LogEntry e{.kind = LogEntry::Kind::Confirmed,
+               .location = id,
+               .time = std::string(time),
+               .mod_version = {}};
     if (has_check(id) && remember(e)) added.push_back(std::move(e));
   }
   if (!added.empty()) write(added);
@@ -283,7 +301,7 @@ bool CheckLog::write(const std::vector<LogEntry>& entries) {
     warn("check log not written (" + error_ + "); kept in memory and still sent");
     return false;
   }
-  bool was_failing = !unwritten_.empty();
+  bool const was_failing = !unwritten_.empty();
   unwritten_.insert(unwritten_.end(), entries.begin(), entries.end());
   bool ok = false;
   std::string why;
@@ -293,12 +311,13 @@ bool CheckLog::write(const std::vector<LogEntry>& entries) {
     std::FILE* f = text::open_file(path_, "ab");
     std::string lines = ends_with_newline_ ? "" : "\n";
     for (const auto& e : unwritten_) lines += format_entry(e);
-    ok = f && text::write_all(f, lines);
+    ok = (f != nullptr) && text::write_all(f, lines);
     if (ok) {
       ends_with_newline_ = true;
       remember_file_state();
     } else {
-      why = "can't append to " + path_.string() + (f ? "" : " (it is locked or read-only)");
+      why = "can't append to " + path_.string() +
+            ((f != nullptr) ? "" : " (it is locked or read-only)");
       // A partial append leaves the file changed: the next try merges and rewrites it.
     }
   }
@@ -318,7 +337,8 @@ bool CheckLog::write(const std::vector<LogEntry>& entries) {
 }
 
 bool CheckLog::file_unchanged() const {
-  std::error_code ec1, ec2;
+  std::error_code ec1;
+  std::error_code ec2;
   auto size = fs::file_size(path_, ec1);
   auto mtime = fs::last_write_time(path_, ec2);
   return !ec1 && !ec2 && size == size_ && mtime == mtime_;

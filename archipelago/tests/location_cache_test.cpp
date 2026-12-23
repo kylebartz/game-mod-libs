@@ -1,8 +1,13 @@
-#include <gml/archipelago/location_cache.hpp>
-
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <ios>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <gml/archipelago/location_cache.hpp>
 
 #include "check.hpp"
 
@@ -10,14 +15,28 @@ using gml::archipelago::LocationCache;
 using gml::archipelago::LocationContents;
 
 TEST(location_cache_round_trips) {
-  std::vector<LocationContents> entries{
-      {5900012, 77, 2, 1, true, "Key of Light", "Player One", "My Game"},
-      {5900013, 12, 3, 4, false, "", "Other", "Some 100% Game"},
+  std::vector<LocationContents> const entries{
+      {.location = 5900012,
+       .item = 77,
+       .player = 2,
+       .flags = 1,
+       .own_world = true,
+       .item_name = "Key of Light",
+       .player_name = "Player One",
+       .game = "My Game"},
+      {.location = 5900013,
+       .item = 12,
+       .player = 3,
+       .flags = 4,
+       .own_world = false,
+       .item_name = "",
+       .player_name = "Other",
+       .game = "Some 100% Game"},
   };
   auto text = LocationCache::format("38274619283746", 2, entries);
   CHECK(text.find("5900012 77 2 1 Key%20of%20Light Player%20One My%20Game\n") != std::string::npos);
   auto back = LocationCache::parse(text, "38274619283746", 2);
-  CHECK(back && back->size() == 2);
+  REQUIRE(back && back->size() == 2);
   CHECK((*back)[0].item_name == "Key of Light" && (*back)[0].own_world);
   CHECK((*back)[1].item_name.empty() && !(*back)[1].own_world && (*back)[1].flags == 4);
   CHECK((*back)[1].game == "Some 100% Game");
@@ -36,17 +55,33 @@ TEST(location_cache_stores_and_loads) {
     CHECK(cache.size() == 0);
     std::string error;
     CHECK(cache.store({{10, 1, 1, 2, true, "Sword", "P", "G"}}, error));
-    CHECK(cache.lookup(10) && cache.lookup(10)->item_name == "Sword");
+    auto sword = cache.lookup(10);
+    CHECK(sword && sword->item_name == "Sword");
   }
   LocationCache again;
   again.load(path, "9", 1);
-  CHECK(again.lookup(10) && again.lookup(10)->flags == 2 && !again.lookup(11));
+  auto sword = again.lookup(10);
+  CHECK(sword && sword->flags == 2 && !again.lookup(11));
   CHECK(again.locations() == std::vector<int64_t>{10});
 }
 
 TEST(location_cache_rejects_a_damaged_file) {
-  std::vector<LocationContents> entries{{1, 2, 1, 0, true, "A", "P", "G"},
-                                        {3, 4, 1, 0, true, "B", "P", "G"}};
+  std::vector<LocationContents> entries{{.location = 1,
+                                         .item = 2,
+                                         .player = 1,
+                                         .flags = 0,
+                                         .own_world = true,
+                                         .item_name = "A",
+                                         .player_name = "P",
+                                         .game = "G"},
+                                        {.location = 3,
+                                         .item = 4,
+                                         .player = 1,
+                                         .flags = 0,
+                                         .own_world = true,
+                                         .item_name = "B",
+                                         .player_name = "P",
+                                         .game = "G"}};
   auto text = LocationCache::format("9", 1, entries);
   CHECK(text.rfind("archipelago-locations 1\nseed 9 slot 1 count 2\n", 0) == 0);
   CHECK(LocationCache::parse(text, "9", 1));
@@ -81,13 +116,18 @@ TEST(location_cache_fills_names_that_come_late) {
     return std::nullopt;  // the other game's package is missing
   };
   CHECK(cache.fill_names(names) == 1);
-  CHECK(cache.lookup(1)->item_name == "Sword" && cache.lookup(2)->item_name.empty());
+  auto sword = cache.lookup(1);
+  auto bow = cache.lookup(2);
+  REQUIRE(sword && bow);
+  CHECK(sword->item_name == "Sword" && bow->item_name.empty());
   CHECK(cache.games_without_names() == std::vector<std::string>{"Theirs"});
   // the missing package comes later: the name is filled then
   CHECK(cache.fill_names([](int64_t, const std::string& game) -> std::optional<std::string> {
     return game == "Theirs" ? std::optional<std::string>("Bow") : std::nullopt;
   }) == 1);
-  CHECK(cache.lookup(2)->item_name == "Bow" && cache.games_without_names().empty());
+  bow = cache.lookup(2);
+  REQUIRE(bow);
+  CHECK(bow->item_name == "Bow" && cache.games_without_names().empty());
 }
 
 TEST(location_cache_merge_keeps_other_locations_and_known_names) {
@@ -97,6 +137,9 @@ TEST(location_cache_merge_keeps_other_locations_and_known_names) {
                     error));
   // a partial answer (a hint scout) without names: the rest stays, names learned before too
   CHECK(cache.merge({{2, 8, 2, 0, false, "", "O", "G"}}, error));
-  CHECK(cache.size() == 2 && cache.lookup(1)->item_name == "Sword");
-  CHECK(cache.lookup(2)->item_name == "Bow");
+  auto sword = cache.lookup(1);
+  auto bow = cache.lookup(2);
+  REQUIRE(sword && bow);
+  CHECK(cache.size() == 2 && sword->item_name == "Sword");
+  CHECK(bow->item_name == "Bow");
 }

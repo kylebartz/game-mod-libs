@@ -19,20 +19,26 @@
 // --resync: on a server rollback, previews a re-sync once the library says it is ready
 // (event::ResyncReady), and does it.
 // Prints one line per event and a summary; the script greps them.
-#include <gml/archipelago/client.hpp>
-
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <type_traits>
 #include <variant>
+#include <vector>
+
+#include <gml/archipelago/client.hpp>
+#include <gml/archipelago/items.hpp>
+#include <gml/archipelago/session.hpp>
 
 namespace {
 
@@ -49,16 +55,17 @@ struct Args {
 
 [[noreturn]] void usage() {
   std::fprintf(stderr, "usage: see the comment at the top of tests/smoke.cpp\n");
-  std::exit(2);
+  std::exit(2);  // NOLINT(concurrency-mt-unsafe) -- while parsing arguments, before any thread
 }
 
 Args parse(int argc, char** argv) {
   Args a;
-  for (int i = 1; i < argc; ++i) {
-    std::string k = argv[i];
+  std::span<char*> const args(argv, static_cast<size_t>(argc));
+  for (size_t i = 1; i < args.size(); ++i) {
+    std::string const k = args[i];
     auto value = [&]() -> std::string {
-      if (i + 1 >= argc) usage();
-      return argv[++i];
+      if (i + 1 >= args.size()) usage();
+      return args[++i];
     };
     if (k == "--server")
       a.server = value();
@@ -141,7 +148,7 @@ int main(int argc, char** argv) {
     std::getline(in, line);
     loaded = gml::archipelago::SaveBinding::decode(line);
   }
-  gml::archipelago::SaveBinding binding =
+  gml::archipelago::SaveBinding const binding =
       loaded ? *loaded : gml::archipelago::SaveBinding::create();
   std::printf("save: %s%s\n", loaded ? "" : "new ", binding.encode().c_str());
 
@@ -155,11 +162,17 @@ int main(int argc, char** argv) {
   client.load_save(binding);
   client.connect(args.server, args.slot);
 
-  bool connected = false, checked = false, resolved = false, confirmed_ours = false,
-       resynced = false, resync_ready = false, hinted = false;
+  bool connected = false;
+  bool checked = false;
+  bool resolved = false;
+  bool confirmed_ours = false;
+  bool resynced = false;
+  bool resync_ready = false;
+  bool hinted = false;
   int64_t our_check = -1;
-  size_t applied = 0, held = 0;
-  size_t apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
+  size_t applied = 0;
+  size_t held = 0;
+  size_t const apply_limit = args.apply == "all" ? SIZE_MAX : std::stoul(args.apply);
   auto start = std::chrono::steady_clock::now();
   auto deadline = start + std::chrono::milliseconds(static_cast<int>(args.wait * 1000));
 
@@ -191,9 +204,10 @@ int main(int argc, char** argv) {
     checked = next_check == check_list.size();
     auto r = client.check(our_check, args.game_gave ? gml::archipelago::OwnItem::AlreadyGiven
                                                     : gml::archipelago::OwnItem::Deliver);
-    const char* names[] = {"sending", "saved offline, sends on reconnect",
-                           "saved unbound, sends once bound", "no save"};
-    std::printf("check %lld: %s\n", static_cast<long long>(our_check), names[static_cast<int>(r)]);
+    const std::array names = {"sending", "saved offline, sends on reconnect",
+                              "saved unbound, sends once bound", "no save"};
+    std::printf("check %lld: %s\n", static_cast<long long>(our_check),
+                names.at(static_cast<size_t>(r)));
     if (checked && args.goal) client.goal();
   };
 
@@ -273,9 +287,9 @@ int main(int argc, char** argv) {
     if (args.resync && resync_ready && !resynced) {
       resynced = true;
       auto print = [](const char* what, const gml::archipelago::ResyncPreview& p) {
-        const char* status[] = {"not needed", "available", "unavailable", "not ready"};
+        const std::array status = {"not needed", "available", "unavailable", "not ready"};
         std::printf("%s: %s, matched %zu, to grant %zu, kept %zu, unmatched %zu\n", what,
-                    status[static_cast<int>(p.status)], p.matched.size(), p.to_grant.size(),
+                    status.at(static_cast<size_t>(p.status)), p.matched.size(), p.to_grant.size(),
                     p.kept.size(), p.unmatched.size());
         for (const auto& i : p.to_grant) {
           std::printf("  to grant: entry %lld item %lld location %lld player %d\n",
@@ -293,7 +307,7 @@ int main(int argc, char** argv) {
       print("resync", client.resync());
     }
     // a check first, then the tick's items: an own-world item found now is granted now
-    bool late = std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500);
+    bool const late = std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500);
     if (client.binding().bound() ? connected || late
                                  : late && (!connected || args.bind != "confirm")) {
       do_check();  // bound (once connected, if it will), or offline, or staying unbound
@@ -320,7 +334,7 @@ int main(int argc, char** argv) {
       }
     }
     // one budgeted batch per "tick"
-    bool may_apply = !args.apply_online || connected;
+    bool const may_apply = !args.apply_online || connected;
     if (applied < apply_limit && may_apply) {
       auto batch = client.pending_items(std::min(args.budget, apply_limit - applied));
       if (!batch.items.empty()) {

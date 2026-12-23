@@ -22,16 +22,21 @@ building the repository.
 - `CMakePresets.json`: `msvc` (Windows), `cross` (clang-cl from Linux/macOS), `native` (the
   portable parts and their tests; always strict); `msvc-strict` and `cross-strict` with the
   compiler's and CMake's warnings as errors.
-- `flake.nix`: the dev shells (`default` with the cross toolchain and Windows SDK; `native`
-  without them, which CI uses on Linux) and the formatter (`nix fmt`, `nix fmt -- --check`).
+- `flake.nix`: the dev shells (`default` with the cross toolchain and Windows SDK, which CI uses on
+  Linux; `native` without them, for `task build` and `task test`) and the formatter (`nix fmt`,
+  `nix fmt -- --check`).
+- `.clang-tidy` (and nested ones where a directory differs, each with its reason): the static
+  analysis, with the disabled checks and the debt. `tools/check-markers.sh`: the marker check.
 
 ## Commands
 
 `Taskfile.yaml`, in the Nix dev shell (`nix develop`) or a Visual Studio developer prompt on
 Windows (README, "Building"):
 
-- `task verify`: the gate. Format check, build with warnings as errors, every test that runs on
-  this platform. CI runs exactly this; run it before pushing.
+- `task verify`: the gate. Format check, clang-tidy and the marker check (Linux and macOS, in the
+  default dev shell), build with warnings as errors, every test that runs on this platform. CI
+  runs exactly this; run it before pushing.
+- `task lint` (clang-tidy on the cross build's compile database), `task markers`.
 - `task build` / `task test` (`PRESET=msvc|cross|native`; the default is `msvc` on Windows,
   `native` elsewhere), `task smoke` (real Archipelago server, x86_64 Linux).
 - `task fmt`: format C/C++, CMake and Nix. Run it before committing.
@@ -45,17 +50,17 @@ boundary test; the current structure: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.m
 has its own rules in its `AGENTS.md` ([hot-reload](hot-reload/AGENTS.md),
 [archipelago](archipelago/AGENTS.md)); read them before changing it. Open a page when its "read
 when" applies. A justified exception is marked `// std-exception: <page> -- <reason>`; a `NOLINT`
-names its check and a reason.
+names its check and a reason (`task markers` checks both).
 
 | Rule | Read when | Enforced by |
 |---|---|---|
-| A function reads at one level; every layer, type and file pays for itself ([readability](docs/standards/readability.md)) | writing or splitting a function, adding a type, file or target | review |
-| Names read right at the call site; one word per concept; SPEC.md's words ([naming](docs/standards/naming.md)) | naming anything | review; spelling: clang-tidy (#6) |
+| A function reads at one level; every layer, type and file pays for itself ([readability](docs/standards/readability.md)) | writing or splitting a function, adding a type, file or target | review; cognitive complexity: clang-tidy |
+| Names read right at the call site; one word per concept; SPEC.md's words ([naming](docs/standards/naming.md)) | naming anything | review; spelling: clang-tidy |
 | No comments by default; headers give the contract; outside facts cite their source ([comments](docs/standards/comments.md)) | writing a comment or a public header | review |
 | Tests: independent expectations, public surface, red once, never weakened ([testing](docs/standards/testing.md)) | writing or changing a test | review; `task verify` runs every tier that runs here |
 | Failure in the result, `[[nodiscard]]`; no exception across an interface; reported once ([errors](docs/standards/errors.md)) | writing a fallible function, calling a throwing dependency, logging | warnings as errors; review |
-| Threads owned and joined; consumer code never on a library thread; no call waits for the network ([threads](docs/standards/threads.md)) | starting a thread, adding shared state or a public call | review; the fake-server tests |
-| Entries from a game, loader or mod are thin; nothing crosses; `DllMain` only starts a thread ([entry-points](docs/standards/entry-points.md)) | adding an export, detour, host function or thread entry | review; `reload-test.ps1` |
+| Threads owned and joined; consumer code never on a library thread; no call waits for the network ([threads](docs/standards/threads.md)) | starting a thread, adding shared state or a public call | review; banned functions: clang-tidy; the fake-server tests |
+| Entries from a game, loader or mod are thin; nothing crosses; `DllMain` only starts a thread ([entry-points](docs/standards/entry-points.md)) | adding an export, detour, host function or thread entry | review; exception escape: clang-tidy; `reload-test.ps1` |
 | **The hot-reload contract is an ABI**: an incompatible change to `mod.h` bumps `GML_MOD_ABI_VERSION`, marks new members `Since ABI <n>` and says so in the commit ([hot-reload/AGENTS.md](hot-reload/AGENTS.md)) | changing `mod.h` or `mod.hpp` | `GML_MOD` refuses another ABI; review |
 | **Public headers are an API**: an incompatible change bumps `project(VERSION)` with a note in the commit; before pushing, code-vein-ap builds against the change (configured with `-DFETCHCONTENT_SOURCE_DIR_GAME-MOD-LIBS=<this checkout>`); consumers move their pins themselves | changing anything under `include/` or a target | review; building code-vein-ap |
 | **archipelago/SPEC.md binds the client**; a behaviour change updates it in the same commit ([archipelago/AGENTS.md](archipelago/AGENTS.md)) | changing `archipelago/` | the unit, fake-server and smoke tests |

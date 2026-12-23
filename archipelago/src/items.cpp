@@ -1,10 +1,19 @@
 #include "gml/archipelago/items.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <map>
+#include <optional>
 #include <random>
+#include <span>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "text.hpp"
 
@@ -14,17 +23,12 @@ namespace gml::archipelago {
 
 bool SaveBinding::received(int64_t index) const {
   if (index < 0 || index >= applied_count) return false;
-  for (const auto& h : held) {
-    if (h.index == index) return false;
-  }
-  return true;
+  return std::ranges::none_of(held, [index](const auto& h) { return h.index == index; });
 }
 
 bool SaveBinding::picked_up(int player, int64_t location) const {
-  for (const auto& p : pickups) {
-    if (p.player == player && p.location == location) return true;
-  }
-  return false;
+  return std::ranges::any_of(
+      pickups, [&](const auto& p) { return p.player == player && p.location == location; });
 }
 
 SaveBinding SaveBinding::create() {
@@ -86,7 +90,7 @@ std::optional<SaveBinding> SaveBinding::decode(std::string_view line) {
     if (c2 == std::string_view::npos || c2 != c1 + 2) return std::nullopt;
     HeldEntry h;
     if (!text::parse_int(word.substr(0, c1), h.index)) return std::nullopt;
-    char kind = word[c1 + 1];
+    char const kind = word[c1 + 1];
     if (kind != 't' && kind != 'u') return std::nullopt;
     h.kind = kind == 't' ? HoldKind::Temporary : HoldKind::Unsupported;
     auto reason = text::decode(word.substr(c2 + 1));
@@ -119,11 +123,11 @@ std::optional<SaveBinding> SaveBinding::decode(std::string_view line) {
 
 // FNV-1a over item, location and player of each entry, in order.
 uint64_t fingerprint_step(uint64_t fp, const Item& item) {
-  if (fp == 0) fp = 14695981039346656037ull;
+  if (fp == 0) fp = 14695981039346656037ULL;
   auto mix = [&](uint64_t v) {
     for (int i = 0; i < 8; ++i) {
       fp ^= (v >> (8 * i)) & 0xff;
-      fp *= 1099511628211ull;
+      fp *= 1099511628211ULL;
     }
   };
   mix(static_cast<uint64_t>(item.item));
@@ -166,7 +170,7 @@ ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
   for (size_t k = 0; k < n; ++k) {
     const auto& e = old_list[k];
     auto h = held_by_index.find(static_cast<int64_t>(k));
-    bool is_held = h != held_by_index.end();
+    bool const is_held = h != held_by_index.end();
     if (e.location > 0) {
       if (is_held) {
         held[{e.player, e.location}] = h->second;
@@ -186,11 +190,14 @@ ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
   b = save;
   b.held.clear();
   b.pickups.clear();
-  std::map<int64_t, int64_t> special_used, special_server;
+  std::map<int64_t, int64_t> special_used;
+  std::map<int64_t, int64_t> special_server;
   auto grant = [&](const Item& e, const HeldEntry* was) {
     p.to_grant.push_back(e);
-    HeldEntry h{e.index, HoldKind::Temporary, {}};  // no reason: the mod words it
-    if (was) h = {e.index, was->kind, was->reason};
+    HeldEntry h{.index = e.index,
+                .kind = HoldKind::Temporary,
+                .reason = {}};  // no reason: the mod words it
+    if (was) h = {.index = e.index, .kind = was->kind, .reason = was->reason};
     b.held.push_back(std::move(h));
   };
   auto other_item = [&](const Item& e, int64_t had) {
@@ -215,7 +222,7 @@ ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
       // else: more than the save had; reported in `unmatched`, never guessed at
       continue;
     }
-    Key key{e.player, e.location};
+    Key const key{e.player, e.location};
     if (auto a = applied.find(key); a != applied.end() && !a->second.empty()) {
       auto had = a->second.front();
       a->second.pop_front();
@@ -243,18 +250,18 @@ ResyncPlan plan_resync(const SaveBinding& save, std::span<const Item> old_list,
   for (const auto& [key, items] : applied) {
     for (const auto& e : items) {
       p.kept.push_back(e);
-      b.pickups.push_back({e.player, e.location, e.item});
+      b.pickups.push_back({.player = e.player, .location = e.location, .item = e.item});
     }
   }
   for (const auto& [key, g] : ahead) b.pickups.push_back(g);
-  std::sort(p.kept.begin(), p.kept.end(),
-            [](const Item& x, const Item& y) { return x.index < y.index; });
+  std::ranges::sort(p.kept, [](const Item& x, const Item& y) { return x.index < y.index; });
   std::map<int64_t, bool> items;
   for (const auto& [item, count] : special_applied) items[item] = true;
   for (const auto& [item, count] : special_server) items[item] = true;
   for (const auto& [item, unused] : items) {
-    auto saved = special_applied[item], now = special_server[item];
-    if (saved != now) p.unmatched.push_back({item, saved, now});
+    auto saved = special_applied[item];
+    auto now = special_server[item];
+    if (saved != now) p.unmatched.push_back({.item = item, .save = saved, .server = now});
   }
   b.applied_count = static_cast<int64_t>(server.size());
   b.fingerprint = fingerprint(server);
@@ -307,13 +314,13 @@ void ItemLedger::set_cached(std::vector<Item> items) {
 
 void ItemTracker::load(SaveBinding binding) {
   binding_ = std::move(binding);
-  std::sort(binding_.held.begin(), binding_.held.end(),
-            [](const HeldEntry& a, const HeldEntry& b) { return a.index < b.index; });
+  std::ranges::sort(binding_.held,
+                    [](const HeldEntry& a, const HeldEntry& b) { return a.index < b.index; });
   due_.clear();
   found_.clear();
   for (const auto& h : binding_.held) due_.insert(h.index);  // a new session retries them
   catch_up_end_ = ledger_.items().size();
-  verified_generation_ = ~0ull;
+  verified_generation_ = ~0ULL;
 }
 
 void ItemTracker::on_connected() {
@@ -334,13 +341,13 @@ void ItemTracker::reset_session() {
 
 void ItemTracker::use_live_list(const ItemLedger& ledger) {
   ledger_ = ledger;
-  verified_generation_ = ~0ull;  // generations of another ledger may repeat ours
+  verified_generation_ = ~0ULL;  // generations of another ledger may repeat ours
   catch_up_end_ = ledger_.items().size();
 }
 
 void ItemTracker::use_cached_list(std::vector<Item> items) {
   ledger_.set_cached(std::move(items));
-  verified_generation_ = ~0ull;  // generations of another ledger may repeat ours
+  verified_generation_ = ~0ULL;  // generations of another ledger may repeat ours
   catch_up_end_ = ledger_.items().size();
 }
 
@@ -350,12 +357,10 @@ ItemTracker::Verdict ItemTracker::verify() const {
   }
   const auto& items = ledger_.items();
   auto n = binding_.applied_count;
-  Verdict v;
-  if (!ledger_.known()) {
-    v = Verdict::Unknown;
-  } else if (static_cast<int64_t>(items.size()) < n) {
+  Verdict v = Verdict::Unknown;
+  if (ledger_.known() && std::cmp_less(items.size(), n)) {
     v = Verdict::Shorter;
-  } else {
+  } else if (ledger_.known()) {
     uint64_t fp = 0;
     for (int64_t i = 0; i < n; ++i) fp = fingerprint_step(fp, items[static_cast<size_t>(i)]);
     v = fp == binding_.fingerprint ? Verdict::Ok : Verdict::Different;
@@ -370,20 +375,20 @@ ItemBatch ItemTracker::take(size_t max) {
   ItemBatch batch;
   if (max == 0 || rolled_back()) return batch;
   absorb();
-  bool server = ledger_.live() && verify() == Verdict::Ok;
+  bool const server = ledger_.live() && verify() == Verdict::Ok;
   const auto& items = ledger_.items();
   auto n = static_cast<size_t>(binding_.applied_count);
-  size_t fresh = server ? items.size() - n : 0;
-  size_t due = server ? due_.size() : 0;
+  size_t const fresh = server ? items.size() - n : 0;
+  size_t const due = server ? due_.size() : 0;
   if (!found_.empty()) {
     batch.mode = ItemBatch::Mode::Found;
-    size_t count = std::min(max, found_.size());
+    size_t const count = std::min(max, found_.size());
     batch.items.assign(found_.begin(), found_.begin() + static_cast<std::ptrdiff_t>(count));
     batch.remaining = found_.size() - count + due + fresh;
     return batch;
   }
   if (!server) return batch;
-  if (due) {
+  if (due != 0U) {
     batch.mode = ItemBatch::Mode::Retry;
     for (auto index : due_) {
       if (batch.items.size() == max) break;
@@ -421,7 +426,7 @@ size_t ItemTracker::pending() const {
   size_t finds = 0;
   for (const auto& f : found_) {
     bool superseded = false;
-    for (size_t k = static_cast<size_t>(binding_.applied_count); k < items.size(); ++k) {
+    for (auto k = static_cast<size_t>(binding_.applied_count); k < items.size(); ++k) {
       superseded =
           superseded || (items[k].player == binding_.slot && items[k].location == f.location);
     }
@@ -432,7 +437,7 @@ size_t ItemTracker::pending() const {
 
 bool ItemTracker::advance(int64_t index) {
   if (index != binding_.applied_count || !ledger_.live() || verify() != Verdict::Ok ||
-      index >= static_cast<int64_t>(ledger_.items().size())) {
+      std::cmp_greater_equal(index, ledger_.items().size())) {
     return false;
   }
   binding_.fingerprint =
@@ -444,7 +449,7 @@ bool ItemTracker::advance(int64_t index) {
 
 bool ItemTracker::mark_applied(int64_t index) {
   auto& held = binding_.held;
-  auto it = std::find_if(held.begin(), held.end(), [&](const auto& h) { return h.index == index; });
+  auto it = std::ranges::find_if(held, [&](const auto& h) { return h.index == index; });
   if (it != held.end()) {
     held.erase(it);
     due_.erase(index);
@@ -455,7 +460,7 @@ bool ItemTracker::mark_applied(int64_t index) {
 
 bool ItemTracker::mark_held(int64_t index, HoldKind kind, std::string reason) {
   auto& held = binding_.held;
-  auto it = std::find_if(held.begin(), held.end(), [&](const auto& h) { return h.index == index; });
+  auto it = std::ranges::find_if(held, [&](const auto& h) { return h.index == index; });
   if (it != held.end()) {
     it->kind = kind;
     it->reason = std::move(reason);
@@ -463,7 +468,7 @@ bool ItemTracker::mark_held(int64_t index, HoldKind kind, std::string reason) {
     return true;
   }
   if (!advance(index)) return false;
-  held.push_back({index, kind, std::move(reason)});
+  held.push_back({.index = index, .kind = kind, .reason = std::move(reason)});
   return true;
 }
 
@@ -487,14 +492,15 @@ bool ItemTracker::found(int64_t location, int64_t item, int receiver, unsigned f
   for (const auto& f : found_) {
     if (f.location == location) return false;
   }
-  found_.push_back(Item{-1, item, location, receiver, flags});
+  found_.push_back(
+      Item{.index = -1, .item = item, .location = location, .player = receiver, .flags = flags});
   return true;
 }
 
 bool ItemTracker::mark_found(int64_t location) {
   for (auto it = found_.begin(); it != found_.end(); ++it) {
     if (it->location == location) {
-      binding_.pickups.push_back({binding_.slot, location, it->item});
+      binding_.pickups.push_back({.player = binding_.slot, .location = location, .item = it->item});
       found_.erase(it);
       return true;
     }
@@ -503,14 +509,14 @@ bool ItemTracker::mark_found(int64_t location) {
 }
 
 bool ItemTracker::given_by_game(int64_t location, int64_t item) {
-  int player = binding_.bound() ? binding_.slot : -1;
+  int const player = binding_.bound() ? binding_.slot : -1;
   std::erase_if(found_, [&](const Item& f) { return f.location == location; });
   if (binding_.picked_up(player, location)) return true;
   if (binding_.bound() && ledger_.known() && verify() == Verdict::Ok &&
       has_own_entry_below_n(location)) {
     return false;
   }
-  binding_.pickups.push_back({player, location, item});
+  binding_.pickups.push_back({.player = player, .location = location, .item = item});
   return true;
 }
 
@@ -522,7 +528,7 @@ void ItemTracker::absorb() {
   if (!ledger_.live() || verify() != Verdict::Ok) return;
   const auto& items = ledger_.items();
   if (!found_.empty()) {
-    for (size_t k = static_cast<size_t>(binding_.applied_count); k < items.size(); ++k) {
+    for (auto k = static_cast<size_t>(binding_.applied_count); k < items.size(); ++k) {
       const auto& e = items[k];
       if (e.player != binding_.slot) continue;
       std::erase_if(found_, [&](const Item& f) { return f.location == e.location; });
@@ -531,7 +537,7 @@ void ItemTracker::absorb() {
   while (static_cast<size_t>(binding_.applied_count) < items.size()) {
     const auto& e = items[static_cast<size_t>(binding_.applied_count)];
     auto& pickups = binding_.pickups;
-    auto it = std::find_if(pickups.begin(), pickups.end(), [&](const PickupGrant& p) {
+    auto it = std::ranges::find_if(pickups, [&](const PickupGrant& p) {
       return p.player == e.player && p.location == e.location;
     });
     if (it == pickups.end()) return;

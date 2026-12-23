@@ -1,24 +1,30 @@
-#include <gml/archipelago/check_log.hpp>
-
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <ios>
 #include <sstream>
+#include <string>
 #include <thread>
+#include <vector>
+
+#include <gml/archipelago/check_log.hpp>
 
 #include "../src/text.hpp"
 #include "check.hpp"
 
 namespace fs = std::filesystem;
 using gml::archipelago::CheckLog;
-using gml::archipelago::LogEntry;
 using gml::archipelago::LogOwner;
 using gml::archipelago::ParsedLog;
 
 namespace {
 
-const LogOwner kBinding{"38274619283746", 2, "Player", {}};
-const char kHeader[] = "archipelago-checks 1\nseed 38274619283746 slot 2 name Player\n";
+const LogOwner kBinding{.seed = "38274619283746", .slot = 2, .slot_name = "Player", .save_id = {}};
+const char* const kHeader = "archipelago-checks 1\nseed 38274619283746 slot 2 name Player\n";
 
 fs::path temp_file(const char* name) {
   static std::atomic<int> n{0};
@@ -31,7 +37,7 @@ fs::path temp_file(const char* name) {
 }
 
 std::string read(const fs::path& p) {
-  std::ifstream in(p, std::ios::binary);
+  std::ifstream const in(p, std::ios::binary);
   std::ostringstream ss;
   ss << in.rdbuf();
   return ss.str();
@@ -126,7 +132,8 @@ TEST(log_version_header) {
 
 TEST(log_newer_version_is_never_written) {
   auto path = temp_file("checks.txt");
-  std::string text = "archipelago-checks 2\nseed 38274619283746 slot 2 name Player\nnew stuff\n";
+  std::string const text =
+      "archipelago-checks 2\nseed 38274619283746 slot 2 name Player\nnew stuff\n";
   write(path, text);
   CheckLog log;
   CHECK(log.open(path, kBinding) == CheckLog::OpenResult::Unreadable);
@@ -163,7 +170,7 @@ TEST(log_skips_malformed_lines_with_line_numbers) {
   CHECK(parsed.entries.size() == 2);
   CHECK(parsed.entries[1].location == 5900017);
   CHECK(parsed.warnings.size() == 5);
-  const char* lines[] = {"line 6:", "line 7:", "line 8:", "line 9:", "line 10:"};
+  const std::array lines = {"line 6:", "line 7:", "line 8:", "line 9:", "line 10:"};
   for (size_t i = 0; i < 5 && i < parsed.warnings.size(); ++i) {
     CHECK(parsed.warnings[i].rfind(lines[i], 0) == 0);
   }
@@ -172,7 +179,7 @@ TEST(log_skips_malformed_lines_with_line_numbers) {
 TEST(log_utf16_is_unreadable_and_kept) {
   auto path = temp_file("checks.txt");
   std::string utf16 = "\xFF\xFE";
-  for (char c : std::string(kHeader)) utf16 += std::string{c, '\0'};
+  for (char const c : std::string(kHeader)) utf16 += std::string{c, '\0'};
   write(path, utf16);
   CheckLog log;
   CHECK(log.open(path, kBinding) == CheckLog::OpenResult::Unreadable);
@@ -180,7 +187,7 @@ TEST(log_utf16_is_unreadable_and_kept) {
   log.append_check(5, "2026-12-21T18:04:11Z", "0.3.0");
   CHECK(read(path) == utf16);
   // NUL bytes without a BOM too
-  CHECK(CheckLog::parse(std::string("archipelago-checks 1\0\n", 23)).status ==
+  CHECK(CheckLog::parse(std::string_view("archipelago-checks 1\0\n", 22)).status ==
         ParsedLog::Status::Unreadable);
 }
 
@@ -193,14 +200,15 @@ TEST(log_for_another_slot_is_unreadable) {
 }
 
 TEST(log_escapes_names_and_seeds) {
-  LogOwner b{"seed with space", 3, "Name 100% \"odd\" Ä", {}};
-  std::string header = CheckLog::format_header(b);
+  LogOwner const b{
+      .seed = "seed with space", .slot = 3, .slot_name = "Name 100% \"odd\" Ä", .save_id = {}};
+  std::string const header = CheckLog::format_header(b);
   CHECK(header ==
         "archipelago-checks 1\nseed seed%20with%20space slot 3 name Name 100%25 "
         "\"odd\" \xC3\x84\n");
   auto parsed = CheckLog::parse(header);
   CHECK(parsed.owner.seed == b.seed && parsed.owner.slot_name == b.slot_name);
-  LogOwner edge{"1", 1, " spaced ", {}};
+  LogOwner const edge{.seed = "1", .slot = 1, .slot_name = " spaced ", .save_id = {}};
   CHECK(CheckLog::parse(CheckLog::format_header(edge)).owner.slot_name == " spaced ");
   CHECK(CheckLog::slot_file_name("38274619283746", 2) == "slot-38274619283746-2.checks");
   CHECK(CheckLog::slot_file_name("a/b:c", 1) == "slot-a%2Fb%3Ac-1.checks");
@@ -213,7 +221,7 @@ TEST(log_restores_checks_when_overwritten_by_an_older_copy) {
   CheckLog log;
   log.open(path, kBinding);
   log.append_check(1, "2026-12-21T18:00:01Z", "0.3.0");
-  std::string older = read(path);  // an editor opened it here
+  std::string const older = read(path);  // an editor opened it here
   log.append_check(2, "2026-12-21T18:00:02Z", "0.3.0");
   // ... and saves its older copy with a note added by hand
   write(path, older + "# my note\nsomething unknown\n");
@@ -300,7 +308,7 @@ TEST(log_records_confirmations_once) {
 
 TEST(log_unbound_header_and_merge) {
   auto dir = temp_file("x").parent_path();
-  LogOwner save{{}, -1, {}, "0123abcd"};
+  LogOwner const save{.seed = {}, .slot = -1, .slot_name = {}, .save_id = "0123abcd"};
   CheckLog unbound;
   CHECK(unbound.open(dir / CheckLog::unbound_file_name("0123abcd"), save) ==
         CheckLog::OpenResult::Created);
@@ -335,7 +343,8 @@ TEST(log_keeps_failed_writes_and_retries_them) {
   CHECK(log.append_check(1, "2026-12-21T18:00:00Z", "t"));
   // the file can't be written (read-only stands in for a lock held by another program)
   fs::permissions(path, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read);
-  bool locked = !std::ofstream(path, std::ios::app);  // root can write anyway: skip the test then
+  bool const locked =
+      !std::ofstream(path, std::ios::app);  // root can write anyway: skip the test then
   if (locked) {
     CHECK(log.append_check(2, "2026-12-21T18:00:01Z", "t"));
     CHECK(log.append_check(3, "2026-12-21T18:00:02Z", "t"));

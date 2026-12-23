@@ -21,6 +21,7 @@ extern "C" {
 /* Bumped on any incompatible change to gml_mod_host. */
 #define GML_MOD_ABI_VERSION 2
 
+/* NOLINTNEXTLINE(cppcoreguidelines-use-enum-class) -- C has no enum class */
 typedef enum gml_mod_log_level {
   GML_MOD_LOG_DEBUG = 0,
   GML_MOD_LOG_INFO = 1,
@@ -67,12 +68,13 @@ typedef struct gml_mod_host {
  * the mod's threads and undo what it did outside the host (memory it patched by hand, objects it
  * created in the game); the host removes the mod's hooks after it returns. */
 typedef int (*gml_mod_init_fn)(const gml_mod_host* host);
+/* NOLINTNEXTLINE(modernize-redundant-void-arg) -- in C, () is not an empty list */
 typedef void (*gml_mod_shutdown_fn)(void);
 
 #define GML_MOD_INIT_NAME "gml_mod_init"
 #define GML_MOD_SHUTDOWN_NAME "gml_mod_shutdown"
 
-#if defined(_WIN32)
+#ifdef _WIN32
 #define GML_MOD_EXPORT __declspec(dllexport)
 #else
 #define GML_MOD_EXPORT __attribute__((visibility("default")))

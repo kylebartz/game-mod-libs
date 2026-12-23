@@ -1,8 +1,18 @@
 #include "gml/archipelago/item_list_cache.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
+#include "gml/archipelago/items.hpp"
 #include "text.hpp"
 
 namespace gml::archipelago {
@@ -10,7 +20,7 @@ namespace gml::archipelago {
 namespace fs = std::filesystem;
 
 namespace {
-constexpr char kMagic[] = "archipelago-items";
+constexpr const char* kMagic = "archipelago-items";
 
 bool same(const Item& a, const Item& b) {
   return a.item == b.item && a.location == b.location && a.player == b.player && a.flags == b.flags;
@@ -34,9 +44,10 @@ std::string ItemListCache::format_header(std::string_view seed, int slot) {
          "\n";
 }
 
-std::string ItemListCache::format_entry(const Item& e) {
-  return std::to_string(e.index) + " " + std::to_string(e.item) + " " + std::to_string(e.location) +
-         " " + std::to_string(e.player) + " " + std::to_string(e.flags) + "\n";
+std::string ItemListCache::format_entry(const Item& item) {
+  return std::to_string(item.index) + " " + std::to_string(item.item) + " " +
+         std::to_string(item.location) + " " + std::to_string(item.player) + " " +
+         std::to_string(item.flags) + "\n";
 }
 
 ItemListCache::Parsed ItemListCache::parse(std::string_view input, std::string_view seed,
@@ -67,7 +78,7 @@ ItemListCache::Parsed ItemListCache::parse(std::string_view input, std::string_v
     Item e;
     if (w.size() != 5 || !text::parse_int(w[0], e.index) || !text::parse_int(w[1], e.item) ||
         !text::parse_int(w[2], e.location) || !text::parse_int(w[3], e.player) ||
-        !text::parse_int(w[4], e.flags) || e.index != static_cast<int64_t>(out.items.size())) {
+        !text::parse_int(w[4], e.flags) || std::cmp_not_equal(e.index, out.items.size())) {
       out.damaged = true;
       out.error =
           "line " + std::to_string(i + 1) + " is not entry " + std::to_string(out.items.size());
@@ -117,7 +128,7 @@ void ItemListCache::open(const fs::path& dir, std::string_view seed, int slot) {
 
 void ItemListCache::update(std::span<const Item> server) {
   if (!open_ || !writable_) return;
-  size_t common = std::min(items_.size(), server.size());
+  size_t const common = std::min(items_.size(), server.size());
   for (size_t k = 0; k < common; ++k) {
     if (same(items_[k], server[k])) continue;
     warnings_.push_back("the server's item list no longer matches " + path_.filename().string() +
@@ -148,7 +159,7 @@ bool ItemListCache::archive() {
 bool ItemListCache::start() {
   items_.clear();
   auto* f = text::open_file(path_, "wb");
-  writable_ = f && text::write_all(f, format_header(seed_, slot_));
+  writable_ = (f != nullptr) && text::write_all(f, format_header(seed_, slot_));
   if (!writable_) warnings_.push_back("can't write " + path_.string());
   return writable_;
 }
@@ -162,7 +173,7 @@ bool ItemListCache::append(std::span<const Item> items) {
     items_.push_back(e);
   }
   auto* f = text::open_file(path_, "ab");
-  if (!f || !text::write_all(f, lines)) {
+  if ((f == nullptr) || !text::write_all(f, lines)) {
     warnings_.push_back("can't append to " + path_.string() + "; the item list is not cached");
     writable_ = false;
     return false;
@@ -200,14 +211,13 @@ std::vector<std::vector<Item>> ItemListCache::load_all(const fs::path& dir, std:
   for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
     auto name = it->path().filename().string();
     int n = 0;
-    if (name.size() > prefix.size() + 4 && name.compare(0, prefix.size(), prefix) == 0 &&
-        name.ends_with(".txt") &&
+    if (name.size() > prefix.size() + 4 && name.starts_with(prefix) && name.ends_with(".txt") &&
         text::parse_int(
             std::string_view(name).substr(prefix.size(), name.size() - prefix.size() - 4), n)) {
       old.emplace_back(n, it->path());
     }
   }
-  std::sort(old.begin(), old.end());
+  std::ranges::sort(old);
   for (const auto& [n, path] : old) add(path);
   return out;
 }

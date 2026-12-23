@@ -7,11 +7,9 @@
 // apclientpp on the calling thread, so apclientpp stays single-threaded as it expects.
 #pragma once
 
+// NOLINTNEXTLINE(bugprone-reserved-identifier,readability-identifier-naming) -- apclientpp tests it
 #define _WSWRAP_HPP
 #define WSWRAP_VERSION 10300  // the wswrap API this matches: wss, cert store, error text
-
-#include <ixwebsocket/IXNetSystem.h>
-#include <ixwebsocket/IXWebSocket.h>
 
 #include <deque>
 #include <functional>
@@ -20,6 +18,9 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include <ixwebsocket/IXNetSystem.h>
+#include <ixwebsocket/IXWebSocket.h>
 
 namespace wswrap {
 
@@ -40,11 +41,13 @@ inline std::function<void(const std::string&)>& open_info_hook() {
 
 class WS final {
  public:
-  typedef std::function<void(void)> onopen_handler;
-  typedef std::function<void(void)> onclose_handler;
-  typedef std::function<void(void)> onerror_handler;
-  typedef std::function<void(const std::string&)> onerror_ex_handler;
-  typedef std::function<void(const std::string&)> onmessage_handler;
+  // NOLINTBEGIN(readability-identifier-naming) -- wswrap's interface: apclientpp uses these names
+  using onopen_handler = std::function<void(void)>;
+  using onclose_handler = std::function<void(void)>;
+  using onerror_handler = std::function<void(void)>;
+  using onerror_ex_handler = std::function<void(const std::string&)>;
+  using onmessage_handler = std::function<void(const std::string&)>;
+  // NOLINTEND(readability-identifier-naming)
 
   // cert_store: a PEM bundle path, "SYSTEM" (the Windows root store), or "NONE" (no checks).
   WS(const std::string& uri, onopen_handler hopen, onclose_handler hclose,
@@ -54,50 +57,51 @@ class WS final {
         hopen_(std::move(hopen)),
         hclose_(std::move(hclose)),
         hmessage_(std::move(hmessage)),
-        herror_(std::move(herror)) {
+        herror_(std::move(herror)),
+        open_info_(open_info_hook()) {
     ix::initNetSystem();
     shared_->wakeup = wakeup_hook();
-    open_info_ = open_info_hook();
+
     ws_.setUrl(uri);
     ws_.disableAutomaticReconnection();  // apclientpp reconnects (and alternates ws/wss)
     ws_.enablePerMessageDeflate();
     ws_.setPingInterval(25);
     ws_.setHandshakeTimeout(10);
-    ws_.setMaxMessageSize(64ull << 20);
-    if (uri.rfind("wss://", 0) == 0) {
+    ws_.setMaxMessageSize(64ULL << 20);
+    if (uri.starts_with("wss://")) {
       ix::SocketTLSOptions tls;
       tls.caFile = cert_store.empty() ? "SYSTEM" : cert_store;
       ws_.setTLSOptions(tls);
     }
-    std::weak_ptr<Shared> weak = shared_;
+    std::weak_ptr<Shared> const weak = shared_;
     ws_.setOnMessageCallback([weak](const ix::WebSocketMessagePtr& msg) {
       auto shared = weak.lock();
       if (!shared) return;
       Event ev;
       switch (msg->type) {
         case ix::WebSocketMessageType::Open:
-          ev.kind = Event::Open;
+          ev.kind = Event::Kind::Open;
           if (auto it = msg->openInfo.headers.find("Sec-WebSocket-Extensions");
               it != msg->openInfo.headers.end()) {
             ev.text = it->second;
           }
           break;
         case ix::WebSocketMessageType::Message:
-          ev.kind = Event::Message;
+          ev.kind = Event::Kind::Message;
           ev.text = msg->str;
           break;
         case ix::WebSocketMessageType::Close:
-          ev.kind = Event::Close;
+          ev.kind = Event::Kind::Close;
           break;
         case ix::WebSocketMessageType::Error:
-          ev.kind = Event::Error;
+          ev.kind = Event::Kind::Error;
           ev.text = msg->errorInfo.reason;
           break;
         default:
           return;  // ping/pong/fragments are IXWebSocket's business
       }
       {
-        std::lock_guard lock(shared->mutex);
+        std::scoped_lock const lock(shared->mutex);
         shared->events.push_back(std::move(ev));
       }
       if (shared->wakeup) shared->wakeup();
@@ -113,7 +117,7 @@ class WS final {
   WS(const WS&) = delete;
   WS& operator=(const WS&) = delete;
 
-  unsigned long get_ok_connect_interval() const { return 0; }
+  static unsigned long get_ok_connect_interval() { return 0; }
 
   // apclientpp defines WSWRAP_SEND_EXCEPTIONS: sends throw on failure.
   void send(const std::string& data) { send_text(data); }
@@ -129,25 +133,25 @@ class WS final {
   bool poll() {
     std::deque<Event> events;
     {
-      std::lock_guard lock(shared_->mutex);
+      std::scoped_lock const lock(shared_->mutex);
       events.swap(shared_->events);
     }
     for (auto& ev : events) {
       if (closed_) break;
       switch (ev.kind) {
-        case Event::Open:
+        case Event::Kind::Open:
           open_ = true;
           if (open_info_) open_info_(ev.text);
           if (hopen_) hopen_();
           break;
-        case Event::Message:
+        case Event::Kind::Message:
           if (hmessage_) hmessage_(ev.text);
           break;
-        case Event::Error:
+        case Event::Kind::Error:
           if (herror_) herror_(ev.text);
           if (!open_) close();
           break;
-        case Event::Close:
+        case Event::Kind::Close:
           close();
           break;
       }
@@ -160,7 +164,7 @@ class WS final {
 
  private:
   struct Event {
-    enum Kind { Open, Message, Close, Error } kind = Open;
+    enum class Kind { Open, Message, Close, Error } kind = Kind::Open;
     std::string text;
   };
   struct Shared {

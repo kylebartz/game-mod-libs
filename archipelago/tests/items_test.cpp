@@ -1,3 +1,8 @@
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
 #include <gml/archipelago/items.hpp>
 
 #include "check.hpp"
@@ -12,14 +17,17 @@ using gml::archipelago::SaveBinding;
 namespace {
 
 // Items as a ReceivedItems packet starting at `index` carries them.
-std::vector<Item> packet(int64_t index, std::vector<int64_t> ids) {
+std::vector<Item> packet(int64_t index, const std::vector<int64_t>& ids) {
   std::vector<Item> out;
-  for (auto id : ids) out.push_back({index++, id, 100 + id, 1, 0});
+  out.reserve(ids.size());
+  for (auto id : ids)
+    out.push_back({.index = index++, .item = id, .location = 100 + id, .player = 1, .flags = 0});
   return out;
 }
 
 std::vector<int64_t> ids(int64_t n, int64_t modulo = 7) {
   std::vector<int64_t> out;
+  out.reserve(static_cast<size_t>(n));
   for (int64_t i = 0; i < n; ++i) out.push_back(i % modulo);
   return out;
 }
@@ -41,7 +49,8 @@ SaveBinding save_after(const std::vector<int64_t>& list, int64_t n) {
   b.slot_name = "P";
   auto items = packet(0, list);
   for (int64_t i = 0; i < n; ++i)
-    b.fingerprint = gml::archipelago::fingerprint_step(b.fingerprint, items[i]);
+    b.fingerprint =
+        gml::archipelago::fingerprint_step(b.fingerprint, items[static_cast<size_t>(i)]);
   b.applied_count = n;
   return b;
 }
@@ -82,7 +91,7 @@ TEST(tracker_never_dedupes_identical_items) {
 }
 
 TEST(tracker_replays_from_applied_count) {
-  std::vector<int64_t> list{1, 2, 3, 4};
+  std::vector<int64_t> const list{1, 2, 3, 4};
   ItemTracker none;
   none.load(save_after(list, 0));
   CHECK(none.take(10).items.empty());  // nothing until the list is known
@@ -97,7 +106,7 @@ TEST(tracker_replays_from_applied_count) {
 }
 
 TEST(tracker_detects_shorter_and_different_lists) {
-  std::vector<int64_t> list{1, 2, 3, 4};
+  std::vector<int64_t> const list{1, 2, 3, 4};
   auto shorter = connected(save_after(list, 4), {1, 2});
   CHECK(shorter.verify() == ItemTracker::Verdict::Shorter);
   CHECK(shorter.take(10).items.empty() && shorter.pending() == 0);
@@ -147,7 +156,7 @@ TEST(tracker_held_item_doesnt_block_later_ones) {
 
   int ticks = 1;
   std::vector<int64_t> order;
-  while (t.pending() && ticks < 1000) {
+  while ((t.pending() != 0U) && ticks < 1000) {
     auto batch = t.take(budget);
     CHECK(batch.mode == ItemBatch::Mode::CatchUp);
     for (const auto& item : batch.items) {
@@ -160,7 +169,7 @@ TEST(tracker_held_item_doesnt_block_later_ones) {
   CHECK(order.size() == static_cast<size_t>(total) - first.items.size());
   bool in_order = true;
   for (size_t i = 0; i < order.size(); ++i) {
-    in_order = in_order && order[i] == static_cast<int64_t>(first.items.size() + i);
+    in_order = in_order && std::cmp_equal(order[i], first.items.size() + i);
   }
   CHECK(in_order);
   CHECK(t.binding().held.size() == 1 && t.binding().held[0].reason == "inventory full");
@@ -197,7 +206,7 @@ TEST(tracker_retries_held_items_next_session) {
 }
 
 TEST(tracker_crash_mid_batch_replays_from_the_save) {
-  std::vector<int64_t> list = ids(1000);
+  std::vector<int64_t> const list = ids(1000);
   auto saved = save_after(list, 500);
   auto t = connected(saved, list);
   for (int64_t i = 500; i < 700; ++i) t.mark_applied(i);
@@ -213,10 +222,12 @@ TEST(binding_round_trips) {
   b.slot = 2;
   b.slot_name = "Player One";
   b.applied_count = 1234;
-  b.fingerprint = 0xfedcba9876543210ull;
-  b.held = {{3, HoldKind::Temporary, "no room: 100%"}, {77, HoldKind::Unsupported, ""}};
+  b.fingerprint = 0xfedcba9876543210ULL;
+  b.held = {{.index = 3, .kind = HoldKind::Temporary, .reason = "no room: 100%"},
+            {.index = 77, .kind = HoldKind::Unsupported, .reason = ""}};
   auto back = SaveBinding::decode(b.encode());
-  CHECK(back && back->save_id == b.save_id && back->seed == b.seed && back->slot == 2 &&
+  REQUIRE(back);
+  CHECK(back->save_id == b.save_id && back->seed == b.seed && back->slot == 2 &&
         back->slot_name == "Player One" && back->applied_count == 1234 &&
         back->fingerprint == b.fingerprint && back->held.size() == 2 &&
         back->held[0].reason == "no room: 100%" && back->held[1].kind == HoldKind::Unsupported);
@@ -242,10 +253,11 @@ TEST(binding_round_trips) {
   SaveBinding p = SaveBinding::create();
   p.seed = "1";
   p.slot = 1;
-  p.pickups = {{1, 500, 9}, {4, -7, 3}};
+  p.pickups = {{.player = 1, .location = 500, .item = 9}, {.player = 4, .location = -7, .item = 3}};
   auto pb = SaveBinding::decode(p.encode());
-  CHECK(pb && pb->pickups.size() == 2 && pb->pickups[1].player == 4 &&
-        pb->pickups[1].location == -7 && pb->pickups[1].item == 3);
+  REQUIRE(pb);
+  CHECK(pb->pickups.size() == 2 && pb->pickups[1].player == 4 && pb->pickups[1].location == -7 &&
+        pb->pickups[1].item == 3);
   CHECK(pb->picked_up(1, 500) && !pb->picked_up(2, 500) && !pb->picked_up(1, 9));
 }
 
@@ -254,7 +266,9 @@ TEST(binding_round_trips) {
 namespace {
 
 // The server's entry for an own-world item found at `location` by slot 1 (the save's slot).
-Item own(int64_t index, int64_t item, int64_t location) { return {index, item, location, 1, 0}; }
+Item own(int64_t index, int64_t item, int64_t location) {
+  return {.index = index, .item = item, .location = location, .player = 1, .flags = 0};
+}
 
 }  // namespace
 
@@ -366,7 +380,7 @@ TEST(pickup_with_another_item_on_the_server_grants_both_and_warns) {
 
 TEST(pickup_entry_inside_a_batch_is_absorbed_in_order) {
   auto saved = save_after({1, 2}, 1);
-  saved.pickups = {{1, 500, 9}};
+  saved.pickups = {{.player = 1, .location = 500, .item = 9}};
   std::vector<Item> list = packet(0, {1, 2});
   list.push_back(own(2, 9, 500));
   auto more = packet(3, {3});
@@ -417,7 +431,7 @@ using gml::archipelago::ResyncPreview;
 namespace {
 
 Item entry(int64_t index, int64_t item, int64_t location, int player) {
-  return {index, item, location, player, 0};
+  return {.index = index, .item = item, .location = location, .player = player, .flags = 0};
 }
 
 // A save that applied all of `items`.
@@ -510,7 +524,8 @@ TEST(resync_keeps_items_the_server_doesnt_have_yet) {
 TEST(resync_gives_held_items_again_with_their_reasons) {
   std::vector<Item> old{entry(0, 5, -2, 0), entry(1, 7, 100, 2), entry(2, 8, 101, 2)};
   auto save = applied_all(old);
-  save.held = {{0, HoldKind::Temporary, "no room"}, {1, HoldKind::Unsupported, "unknown item"}};
+  save.held = {{.index = 0, .kind = HoldKind::Temporary, .reason = "no room"},
+               {.index = 1, .kind = HoldKind::Unsupported, .reason = "unknown item"}};
   std::vector<Item> server{entry(0, 8, 101, 2), entry(1, 7, 100, 2), entry(2, 5, -2, 0),
                            entry(3, 6, 102, 2)};
   auto plan = plan_resync(save, old, server);

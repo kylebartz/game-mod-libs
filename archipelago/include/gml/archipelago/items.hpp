@@ -65,7 +65,7 @@ struct SaveBinding {
   // One line of text: "archipelago-save 1 id ... applied ... fp ... slot ... seed ... held ...
   // pickups ... name ...".
   std::string encode() const;
-  static std::optional<SaveBinding> decode(std::string_view text);
+  static std::optional<SaveBinding> decode(std::string_view line);
 };
 
 // The fingerprint after appending `item` to a prefix with fingerprint `fp`.
@@ -228,7 +228,7 @@ class ItemTracker {
   std::vector<Item> found_;  // own-world finds to offer (index -1)
   std::vector<Item> absorbed_;
   std::vector<std::string> warnings_;
-  mutable uint64_t verified_generation_ = ~0ull;
+  mutable uint64_t verified_generation_ = ~0ULL;
   mutable int64_t verified_count_ = -1;
   mutable Verdict verified_ = Verdict::Unknown;
 };

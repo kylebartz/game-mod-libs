@@ -64,7 +64,7 @@ class CheckLog {
   // What an unbound log is renamed to once merged into its slot's log.
   static std::string merged_file_name(std::string_view save_id, std::string_view seed, int slot);
 
-  static ParsedLog parse(std::string_view text);
+  static ParsedLog parse(std::string_view input);
   static std::string format_header(const LogOwner& owner);
   static std::string format_entry(const LogEntry& entry);
 
@@ -90,8 +90,8 @@ class CheckLog {
   // write. Returns how many were added.
   size_t merge_from(const CheckLog& other);
 
-  bool has_check(int64_t location) const { return checks_.count(location) != 0; }
-  bool confirmed(int64_t location) const { return confirmed_.count(location) != 0; }
+  bool has_check(int64_t location) const { return checks_.contains(location); }
+  bool confirmed(int64_t location) const { return confirmed_.contains(location); }
   bool has_goal() const { return goal_; }
   const std::vector<LogEntry>& entries() const { return entries_; }
   std::vector<int64_t> checks() const;  // in the order they were made
@@ -116,7 +116,7 @@ class CheckLog {
   bool file_unchanged() const;
   bool merge_and_rewrite(std::string& why);
   void remember_file_state();
-  void warn(std::string text);
+  void warn(std::string message);
 
   std::filesystem::path path_;
   LogOwner owner_;
@@ -131,7 +131,7 @@ class CheckLog {
   std::vector<std::string> warnings_;
   // What the file looked like after our last write.
   std::uintmax_t size_ = 0;
-  std::filesystem::file_time_type mtime_{};
+  std::filesystem::file_time_type mtime_;
 };
 
 }  // namespace gml::archipelago

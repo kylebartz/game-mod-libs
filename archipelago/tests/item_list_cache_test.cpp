@@ -1,11 +1,16 @@
-#include <gml/archipelago/item_list_cache.hpp>
-
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <sstream>
+#include <string>
+#include <vector>
+
+#include <gml/archipelago/item_list_cache.hpp>
 
 #include "check.hpp"
+#include "gml/archipelago/items.hpp"
 
 using gml::archipelago::Item;
 using gml::archipelago::ItemListCache;
@@ -24,16 +29,22 @@ fs::path temp_dir() {
 }
 
 std::string read(const fs::path& path) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream const in(path, std::ios::binary);
   std::stringstream s;
   s << in.rdbuf();
   return s.str();
 }
 
-std::vector<Item> list(std::vector<int64_t> ids) {
+std::vector<Item> list(const std::vector<int64_t>& ids) {
   std::vector<Item> out;
   int64_t index = 0;
-  for (auto id : ids) out.push_back({index++, id, id > 0 ? 100 + id : -2, id > 0 ? 2 : 0, 0});
+  out.reserve(ids.size());
+  for (auto id : ids)
+    out.push_back({.index = index++,
+                   .item = id,
+                   .location = id > 0 ? 100 + id : -2,
+                   .player = id > 0 ? 2 : 0,
+                   .flags = 0});
   return out;
 }
 
@@ -80,7 +91,7 @@ TEST(item_cache_cuts_a_torn_last_line) {
 TEST(item_cache_keeps_a_damaged_file_and_starts_a_new_one) {
   auto dir = temp_dir();
   auto path = dir / ItemListCache::file_name("9", 1);
-  std::string damaged = "archipelago-items 1\nseed 9 slot 1\n0 0 -2 0 0\n5 7 107 2 0\n";
+  std::string const damaged = "archipelago-items 1\nseed 9 slot 1\n0 0 -2 0 0\n5 7 107 2 0\n";
   std::ofstream(path, std::ios::binary) << damaged;
   auto parsed = ItemListCache::parse(damaged, "9", 1);
   CHECK(parsed.header_ok && parsed.damaged && parsed.items.size() == 1);

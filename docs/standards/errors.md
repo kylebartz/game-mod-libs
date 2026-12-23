@@ -12,7 +12,7 @@ One convention for both libraries:
   outcome it was (`CheckResult`), `bool` when it doesn't. The result type for richer errors
   (`std::expected` or our own) is decided with the C++ standard in #8; until then, these three.
 - **`[[nodiscard]]`** on every new fallible function, so a dropped result is a compile warning (an
-  error in `task verify`). Existing functions get it as clang-tidy debt (#6).
+  error in `task verify`). Existing functions get it as clang-tidy debt (`.clang-tidy`, "Debt").
 - **No exception crosses a public interface or the C ABI.** A consumer's game can't handle one,
   and through `gml_mod_host` it is undefined behaviour. Code that calls a throwing dependency
   (apclientpp's sends, nlohmann/json's parse, `std::filesystem`) uses the non-throwing overload or

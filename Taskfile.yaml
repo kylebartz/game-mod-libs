@@ -48,11 +48,28 @@ tasks:
     desc: Fail if a source isn't formatted, changing nothing (needs Nix)
     cmd: nix fmt -- --check
 
+  lint:
+    desc: Run clang-tidy (.clang-tidy) on our sources with the cross-strict compile database (the default dev shell)
+    preconditions:
+      - sh: command -v clang-cl >/dev/null && test -n "${WINSDK_DIR:-}"
+        msg: "clang-tidy needs the cross toolchain and the Windows SDK: run it in `nix develop`"
+    cmds:
+      - cmake --preset cross-strict
+      - git ls-files -z --cached --others --exclude-standard -- 'hot-reload/*.cpp' 'archipelago/*.cpp' | xargs -0 -P "{{numCPU}}" -n 1 clang-tidy -p build/cross-strict --quiet
+
+  markers:
+    desc: Check that every NOLINT and std-exception marker names its check or page and gives a reason
+    cmd: bash tools/check-markers.sh
+
   verify:
-    desc: What CI runs, on this platform - format check, the strict build, every test that runs here
+    desc: What CI runs, on this platform - format check, clang-tidy, markers, the strict build, every test that runs here
     # Task ignores `platforms` on a `task:` call, so the platform-specific steps call it as a command.
     cmds:
       - cmd: '{{.TASK_EXE}} fmt-check'
+        platforms: [linux, darwin]
+      - cmd: '{{.TASK_EXE}} lint'
+        platforms: [linux, darwin]
+      - cmd: '{{.TASK_EXE}} markers'
         platforms: [linux, darwin]
       - task: test
         vars: { PRESET: '{{.STRICT}}' }

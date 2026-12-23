@@ -5,6 +5,7 @@
 // network; the game normally calls them all from its own thread.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -22,10 +23,10 @@
 namespace gml::archipelago {
 
 struct Config {
-  std::string game;                   // the apworld's game name, exactly
-  std::string uuid;                   // optional; reported to the server only
-  std::string mod_version;            // recorded with every logged check
-  int client_version[3] = {0, 6, 8};  // the Archipelago version the mod supports
+  std::string game;                               // the apworld's game name, exactly
+  std::string uuid;                               // optional; reported to the server only
+  std::string mod_version;                        // recorded with every logged check
+  std::array<int, 3> client_version = {0, 6, 8};  // the Archipelago version the mod supports
   // TLS trust: "" picks the platform's roots (the Windows store, or a CA bundle elsewhere),
   // a path to a PEM bundle, or "NONE" to skip verification (testing only).
   std::string ca_file;
@@ -200,20 +201,21 @@ class Client {
 
   // Names from the data packages the client keeps: its own game's, and those of the games that
   // receive items from this slot's locations. `game` empty: the own game.
-  std::optional<std::string> item_name(int64_t item, std::string game = {}) const;
-  std::optional<std::string> location_name(int64_t location, std::string game = {}) const;
+  std::optional<std::string> item_name(int64_t item, const std::string& game = {}) const;
+  std::optional<std::string> location_name(int64_t location, const std::string& game = {}) const;
   std::string player_name(int slot) const;
   std::string player_game(int slot) const;
 
   // The rest of the protocol, as Session has it (checks, scouts, status and connecting are
   // the client's own).
   void say(std::string text);
-  void set_tags(std::vector<std::string> tags);
-  void bounce(std::string data_json, std::vector<std::string> games = {},
-              std::vector<int> slots = {}, std::vector<std::string> tags = {});
-  void get(std::vector<std::string> keys, std::string extras_json = "{}");
-  void set(std::string key, std::string default_json, bool want_reply, std::string operations_json);
-  void set_notify(std::vector<std::string> keys);
+  void set_tags(const std::vector<std::string>& tags);
+  void bounce(const std::string& data_json, const std::vector<std::string>& games = {},
+              const std::vector<int>& slots = {}, const std::vector<std::string>& tags = {});
+  void get(const std::vector<std::string>& keys, const std::string& extras_json = "{}");
+  void set(std::string key, const std::string& default_json, bool want_reply,
+           const std::string& operations_json);
+  void set_notify(const std::vector<std::string>& keys);
 
  private:
   struct Impl;

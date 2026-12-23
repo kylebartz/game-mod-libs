@@ -34,7 +34,8 @@
         # read by cmake/clang-cl-cross.cmake
         WINSDK_DIR = pkgs.windows.sdk;
       };
-      # Just the native preset and its tests, without the Windows cross toolchain and SDK (CI)
+      # Just the native preset and its tests (task build, task test), without the Windows cross
+      # toolchain and SDK; task verify needs the default shell, for clang-tidy on the cross build.
       native = pkgs.mkShell {packages = native;};
     });
 

@@ -1,13 +1,23 @@
 #include "gml/archipelago/location_cache.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 #include "text.hpp"
 
 namespace gml::archipelago {
 
 namespace {
-constexpr char kMagic[] = "archipelago-locations";
+constexpr const char* kMagic = "archipelago-locations";
 
 // Lines 1 and 2 of a cache: "<magic> 1" and "seed <seed> slot <n> count <c>". Returns the count.
 std::optional<size_t> parse_head(const std::vector<std::string_view>& lines, std::string_view magic,
@@ -69,7 +79,9 @@ std::optional<std::vector<LocationContents>> LocationCache::parse(std::string_vi
         !text::parse_int(w[2], e.player) || !text::parse_int(w[3], e.flags)) {
       return std::nullopt;  // a damaged cache is not used at all
     }
-    auto item = word(w[4]), player = word(w[5]), game = word(w[6]);
+    auto item = word(w[4]);
+    auto player = word(w[5]);
+    auto game = word(w[6]);
     if (!item || !player || !game) return std::nullopt;
     e.item_name = *item;
     e.player_name = *player;
@@ -89,7 +101,7 @@ bool LocationCache::load(const std::filesystem::path& path, std::string_view see
   if (!content) return false;
   auto entries = parse(*content, seed, slot);
   if (!entries) return false;
-  for (auto& e : *entries) {
+  for (auto& e : *entries) {  // NOLINT(readability-use-anyofallof) -- it fills the map as it checks
     if (!by_location_.emplace(e.location, e).second) {  // a location twice: damaged
       by_location_.clear();
       return false;
@@ -137,20 +149,20 @@ size_t LocationCache::fill_names(
 std::vector<std::string> LocationCache::games_without_names() const {
   std::vector<std::string> out;
   for (const auto& [id, e] : by_location_) {
-    if (e.item_name.empty() && std::find(out.begin(), out.end(), e.game) == out.end()) {
+    if (e.item_name.empty() && std::ranges::find(out, e.game) == out.end()) {
       out.push_back(e.game);
     }
   }
-  std::sort(out.begin(), out.end());
+  std::ranges::sort(out);
   return out;
 }
 
 bool LocationCache::write(std::string& error) {
   if (path_.empty()) return true;
   std::vector<LocationContents> entries;
+  entries.reserve(by_location_.size());
   for (const auto& [id, e] : by_location_) entries.push_back(e);
-  std::sort(entries.begin(), entries.end(),
-            [](const auto& a, const auto& b) { return a.location < b.location; });
+  std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.location < b.location; });
   std::error_code ec;
   if (path_.has_parent_path()) std::filesystem::create_directories(path_.parent_path(), ec);
   return text::replace_file(path_, format(seed_, slot_, entries), error);
@@ -158,8 +170,9 @@ bool LocationCache::write(std::string& error) {
 
 std::vector<int64_t> LocationCache::locations() const {
   std::vector<int64_t> out;
+  out.reserve(by_location_.size());
   for (const auto& [id, e] : by_location_) out.push_back(id);
-  std::sort(out.begin(), out.end());
+  std::ranges::sort(out);
   return out;
 }
 

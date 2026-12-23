@@ -35,7 +35,7 @@ class ItemListCache {
     std::string error;
     size_t torn_at = std::string_view::npos;  // byte offset of a last line with no line ending
   };
-  static Parsed parse(std::string_view text, std::string_view seed, int slot);
+  static Parsed parse(std::string_view input, std::string_view seed, int slot);
 
   // Opens the current file in `dir`, creating it (and `dir`). A torn last line is cut off; a
   // damaged or foreign file is kept under an old name and a new one starts.

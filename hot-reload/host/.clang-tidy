@@ -1,0 +1,5 @@
+# The host is one per process and lives as long as it (docs/standards/threads.md): its state is the
+# process's, in globals whose comments say which thread or lock owns them.
+InheritParentConfig: true
+Checks: >-
+  -cppcoreguidelines-avoid-non-const-global-variables

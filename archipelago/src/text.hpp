@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,8 +28,9 @@ std::string now_utc();
 
 template <typename T>
 bool parse_int(std::string_view s, T& out, int base = 10) {
-  auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out, base);
-  return ec == std::errc() && ptr == s.data() + s.size();
+  const char* const end = std::to_address(s.end());
+  auto [ptr, ec] = std::from_chars(std::to_address(s.begin()), end, out, base);
+  return ec == std::errc() && ptr == end;
 }
 
 // Safe in file names on every platform: [A-Za-z0-9._-] kept, the rest %XX.

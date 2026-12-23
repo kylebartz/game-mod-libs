@@ -1,19 +1,31 @@
 #include "fake_server.hpp"
 
-#include <ixwebsocket/IXNetSystem.h>
-#include <ixwebsocket/IXWebSocketServer.h>
-
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
+
+#include <ixwebsocket/IXConnectionState.h>
+#include <ixwebsocket/IXNetSystem.h>
+#include <ixwebsocket/IXWebSocketMessage.h>
+#include <ixwebsocket/IXWebSocketMessageType.h>
+#include <ixwebsocket/IXWebSocketServer.h>
 
 namespace fake {
 
 void Conn::send(const json& commands) { send_text(commands.dump()); }
 void Conn::send_text(const std::string& text) {
-  if (ws) ws->sendText(text);
+  if (ws_ != nullptr) ws_->sendText(text);
 }
 void Conn::close() {
-  if (ws) ws->close();
+  if (ws_ != nullptr) ws_->close();
 }
 
 Server::Server(Room room) : room_(std::move(room)) {
@@ -29,13 +41,13 @@ Server::~Server() {
 bool Server::listen() {
   server_ = std::make_unique<ix::WebSocketServer>(port_, "127.0.0.1");
   server_->disablePerMessageDeflate();  // keeps frames simple; the client copes either way
-  server_->setOnClientMessageCallback([this](std::shared_ptr<ix::ConnectionState>,
+  server_->setOnClientMessageCallback([this](const std::shared_ptr<ix::ConnectionState>&,
                                              ix::WebSocket& ws,
                                              const ix::WebSocketMessagePtr& msg) {
-    std::lock_guard lock(m_);
+    std::scoped_lock const lock(m_);
     if (msg->type == ix::WebSocketMessageType::Open) {
       auto c = std::make_shared<Conn>();
-      c->ws = &ws;
+      c->ws_ = &ws;
       c->id = ++connections_;
       open_[&ws] = c;
       on_open(*c);
@@ -43,7 +55,7 @@ bool Server::listen() {
       if (auto it = open_.find(&ws); it != open_.end()) on_text(*it->second, msg->str);
     } else if (msg->type == ix::WebSocketMessageType::Close) {
       if (auto it = open_.find(&ws); it != open_.end()) {
-        it->second->ws = nullptr;
+        it->second->ws_ = nullptr;
         open_.erase(it);
       }
     }
@@ -58,19 +70,19 @@ bool Server::listen() {
 std::string Server::url() const { return "ws://127.0.0.1:" + std::to_string(port_); }
 
 void Server::set_hook(Hook hook) {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   hook_ = std::move(hook);
 }
 
 void Server::send(const json& commands) { send_text(commands.dump()); }
 
 void Server::send_text(const std::string& text) {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   for (auto& [ws, c] : open_) c->send_text(text);
 }
 
 void Server::give(std::vector<Item> items) {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   auto from = static_cast<int64_t>(room_.items.size());
   for (auto& i : items) {
     i.index = static_cast<int64_t>(room_.items.size());
@@ -81,24 +93,24 @@ void Server::give(std::vector<Item> items) {
 }
 
 void Server::drop() {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   for (auto& [ws, c] : open_) c->close();
 }
 
 void Server::stop() {
   std::unique_ptr<ix::WebSocketServer> s;
   {
-    std::lock_guard lock(m_);
+    std::scoped_lock const lock(m_);
     s = std::move(server_);
   }
   if (s) s->stop();  // joins the connection threads, which take the lock
-  std::lock_guard lock(m_);
-  for (auto& [ws, c] : open_) c->ws = nullptr;
+  std::scoped_lock const lock(m_);
+  for (auto& [ws, c] : open_) c->ws_ = nullptr;
   open_.clear();
 }
 
 void Server::start() {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   if (server_) return;
   for (int attempt = 0; attempt < 50; ++attempt) {
     if (listen()) return;
@@ -108,7 +120,7 @@ void Server::start() {
 }
 
 std::vector<json> Server::commands(const std::string& cmd) const {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   std::vector<json> out;
   for (const auto& c : log_) {
     if (cmd.empty() || c.value("cmd", std::string()) == cmd) out.push_back(c);
@@ -117,12 +129,12 @@ std::vector<json> Server::commands(const std::string& cmd) const {
 }
 
 int Server::connections() const {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   return connections_;
 }
 
 int Server::open_connections() const {
-  std::lock_guard lock(m_);
+  std::scoped_lock const lock(m_);
   return static_cast<int>(open_.size());
 }
 
@@ -164,7 +176,7 @@ json Server::room_info() const {
           {"time", 1.0}};
 }
 
-void Server::on_open(Conn& c) { c.send(json::array({room_info()})); }
+void Server::on_open(Conn& c) const { c.send(json::array({room_info()})); }
 
 void Server::on_text(Conn& c, const std::string& text) {
   auto packet = json::parse(text, nullptr, false);
@@ -200,17 +212,19 @@ void Server::answer(Conn& c, const json& command) {
                                          {"group_members", json::array()},
                                          {"class", "NetworkSlot"}};
     }
-    json missing = json::array(), checked = json::array();
-    for (const auto& [id, p] : r.locations) (r.checked.count(id) ? checked : missing).push_back(id);
-    json connected = {{"cmd", "Connected"},
-                      {"team", r.team},
-                      {"slot", r.slot},
-                      {"players", players},
-                      {"missing_locations", missing},
-                      {"checked_locations", checked},
-                      {"slot_data", json::object()},
-                      {"slot_info", slot_info},
-                      {"hint_points", 0}};
+    json missing = json::array();
+    json checked = json::array();
+    for (const auto& [id, p] : r.locations)
+      (r.checked.contains(id) ? checked : missing).push_back(id);
+    json const connected = {{"cmd", "Connected"},
+                            {"team", r.team},
+                            {"slot", r.slot},
+                            {"players", players},
+                            {"missing_locations", missing},
+                            {"checked_locations", checked},
+                            {"slot_data", json::object()},
+                            {"slot_info", slot_info},
+                            {"hint_points", 0}};
     json reply = json::array({connected});
     if (!r.items.empty()) {
       if (r.split_connected) {
@@ -228,12 +242,15 @@ void Server::answer(Conn& c, const json& command) {
       if (it == r.locations.end() || !r.checked.insert(id).second) continue;
       now_checked.push_back(id);
       if (it->second.receiver == r.slot) {
-        r.items.push_back(
-            {static_cast<int64_t>(r.items.size()), it->second.item, id, r.slot, it->second.flags});
+        r.items.push_back({.index = static_cast<int64_t>(r.items.size()),
+                           .item = it->second.item,
+                           .location = id,
+                           .player = r.slot,
+                           .flags = it->second.flags});
       }
     }
     json reply = json::array();
-    if (static_cast<int64_t>(r.items.size()) > from) reply.push_back(received_items(from));
+    if (std::cmp_greater(r.items.size(), from)) reply.push_back(received_items(from));
     if (!now_checked.empty()) {
       reply.push_back({{"cmd", "RoomUpdate"}, {"checked_locations", now_checked}});
     }
@@ -262,14 +279,14 @@ void Server::answer(Conn& c, const json& command) {
       if (it != r.storage.end()) {
         keys[k] = it->second;
       } else {
-        keys[k] = k.rfind("_read_hints_", 0) == 0 ? json::array() : json();
+        keys[k] = k.starts_with("_read_hints_") ? json::array() : json();
       }
     }
     reply["keys"] = keys;
     c.send(json::array({reply}));
   } else if (cmd == "Set") {
     auto key = command.value("key", std::string());
-    json original = r.storage.count(key) ? r.storage[key] : command.value("default", json());
+    json original = r.storage.contains(key) ? r.storage[key] : command.value("default", json());
     json value = original;
     for (const auto& op : command.value("operations", json::array())) {
       if (op.value("operation", std::string()) == "replace") value = op.value("value", json());
@@ -284,7 +301,8 @@ void Server::answer(Conn& c, const json& command) {
   } else if (cmd == "GetDataPackage") {
     json games = json::object();
     for (const auto& game : command.value("games", std::vector<std::string>{})) {
-      json items = json::object(), locations = json::object();
+      json items = json::object();
+      json locations = json::object();
       if (game == r.game) {
         for (const auto& [id, p] : r.locations) {
           locations["Location " + std::to_string(id)] = id;

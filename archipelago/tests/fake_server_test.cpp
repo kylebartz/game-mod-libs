@@ -5,25 +5,36 @@
 // Each test has its own server (127.0.0.1, an ephemeral port) and its own folder for check logs
 // and caches. `Game` stands in for a game: it polls the client every frame, answers bind
 // proposals, applies items with a budget, and counts every grant so duplicates show.
-#include <gml/archipelago/client.hpp>
-#include <gml/archipelago/session.hpp>
+#include "fake_server.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <ios>
 #include <map>
 #include <random>
+#include <ranges>
+#include <ratio>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
+#include <gml/archipelago/client.hpp>
+#include <gml/archipelago/session.hpp>
+
 #include "check.hpp"
-#include "fake_server.hpp"
+#include "gml/archipelago/check_log.hpp"
+#include "gml/archipelago/item_list_cache.hpp"
+#include "gml/archipelago/items.hpp"
 
 #ifdef _WIN32
 
@@ -45,6 +56,8 @@ constexpr int kSelf = 1, kOther = 2;
 
 struct TempDir {
   fs::path path;
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
   TempDir() {
     std::random_device rd;
     path = fs::temp_directory_path() /
@@ -58,7 +71,9 @@ struct TempDir {
 };
 
 // An item another player found in their world for us.
-ap::Item from_other(int64_t location, int64_t item) { return {0, item, location, kOther, 0}; }
+ap::Item from_other(int64_t location, int64_t item) {
+  return {.index = 0, .item = item, .location = location, .player = kOther, .flags = 0};
+}
 
 // A room whose slot has locations 1001.. (odd ones hold another player's item, even ones our
 // own) and `items` items found by the other player.
@@ -66,7 +81,9 @@ fake::Room room_with(size_t items, size_t locations = 10) {
   fake::Room r;
   for (size_t k = 0; k < locations; ++k) {
     auto id = static_cast<int64_t>(1001 + k);
-    r.locations[id] = {static_cast<int64_t>(500 + k), id % 2 ? kOther : kSelf, 0};
+    r.locations[id] = {.item = static_cast<int64_t>(500 + k),
+                       .receiver = ((id % 2) != 0) ? kOther : kSelf,
+                       .flags = 0};
   }
   for (size_t k = 0; k < items; ++k) {
     r.items.push_back(from_other(static_cast<int64_t>(2001 + k), static_cast<int64_t>(100 + k)));
@@ -116,7 +133,7 @@ struct Game {
     auto batch = client.pending_items(budget);
     if (!batch.items.empty()) modes.push_back(batch.mode);
     for (const auto& item : batch.items) {
-      bool ok;
+      bool ok = false;
       if (batch.mode == ap::ItemBatch::Mode::Found) {
         ok = client.mark_found(item.location);
       } else {
@@ -140,19 +157,21 @@ struct Game {
     run_until([] { return false; }, d);
   }
   template <typename E>
-  size_t count() const {
+  [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] size_t
+  count() const {
     return count_of<E>(events);
   }
   template <typename E>
-  const E* last() const {
-    for (auto it = events.rbegin(); it != events.rend(); ++it) {
-      if (auto* e = std::get_if<E>(&*it)) return e;
+  [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] [[nodiscard]] const E*
+  last() const {
+    for (const auto& event : std::ranges::reverse_view(events)) {
+      if (auto* e = std::get_if<E>(&event)) return e;
     }
     return nullptr;
   }
-  bool connected() const { return client.state() == ap::ConnectionState::Connected; }
+  [[nodiscard]] bool connected() const { return client.state() == ap::ConnectionState::Connected; }
   // Every server entry applied once, every real location's item given once.
-  bool no_duplicates() const {
+  [[nodiscard]] bool no_duplicates() const {
     for (const auto& [index, n] : applied) {
       if (n != 1) {
         std::printf("  entry %lld applied %d times\n", static_cast<long long>(index), n);
@@ -168,9 +187,10 @@ struct Game {
     }
     return refused_reports == 0;
   }
-  bool logged(const std::string& text) const {
+  [[nodiscard]] bool logged(const std::string& text) const {
     for (const auto& e : events) {
-      if (auto* l = std::get_if<ap::event::Log>(&e); l && l->text.find(text) != std::string::npos)
+      if (const auto* l = std::get_if<ap::event::Log>(&e);
+          (l != nullptr) && l->text.find(text) != std::string::npos)
         return true;
     }
     return false;
@@ -183,7 +203,7 @@ ap::SaveBinding bound_save(fake::Server& server, const fs::path& dir) {
   g.client.load_save(ap::SaveBinding::create());
   g.client.connect(server.url(), "Player");
   auto n = server.with_room([](fake::Room& r) { return static_cast<int64_t>(r.items.size()); });
-  bool ok = g.run_until([&] {
+  bool const ok = g.run_until([&] {
     return g.client.binding().bound() && g.client.binding().applied_count == n &&
            g.client.pending_count() == 0;
   });
@@ -193,22 +213,20 @@ ap::SaveBinding bound_save(fake::Server& server, const fs::path& dir) {
 }
 
 bool has_location(const json& command, int64_t id) {
-  for (const auto& l : command.value("locations", std::vector<int64_t>{})) {
-    if (l == id) return true;
-  }
-  return false;
+  auto locations = command.value("locations", std::vector<int64_t>{});
+  return std::ranges::find(locations, id) != locations.end();
 }
 
 size_t checks_sent(const fake::Server& s, int64_t id) {
   size_t n = 0;
-  for (const auto& c : s.commands("LocationChecks")) n += has_location(c, id) ? 1 : 0;
+  for (const auto& c : s.commands("LocationChecks")) n += has_location(c, id) ? 1U : 0U;
   return n;
 }
 
 // ---------------------------------------------------------------- binding
 
 TEST(fake_bind_confirm_merges_unbound_checks) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   Game g(dir.path);
   auto save = ap::SaveBinding::create();
@@ -217,7 +235,7 @@ TEST(fake_bind_confirm_merges_unbound_checks) {
   g.bind = Game::Bind::Ignore;
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::BindProposed>() == 1; }));
-  if (auto* p = g.last<ap::event::BindProposed>()) {
+  if (const auto* p = g.last<ap::event::BindProposed>()) {
     CHECK(p->slot == kSelf);
     CHECK(p->slot_name == "Player");
     CHECK(p->unbound_checks == 1);
@@ -231,21 +249,20 @@ TEST(fake_bind_confirm_merges_unbound_checks) {
   g.client.confirm_bind();
   CHECK(g.run_until([&] { return g.applied.size() == 3; }));
   CHECK(g.count<ap::event::SaveBound>() == 1);
-  if (auto* b = g.last<ap::event::SaveBound>()) CHECK(b->merged_checks == 1);
+  if (const auto* b = g.last<ap::event::SaveBound>()) CHECK(b->merged_checks == 1);
   CHECK(fake::wait_until([&] { return checks_sent(server, 1001) >= 1; }));
   CHECK(g.run_until([&] { return g.count<ap::event::CheckConfirmed>() == 1; }));
   auto b = g.client.binding();
   CHECK(b.bound() && b.seed == server.with_room([](fake::Room& r) { return r.seed; }));
   CHECK(b.slot == kSelf && b.applied_count == 3);
-  CHECK(std::all_of(g.modes.begin(), g.modes.end(),
-                    [](auto m) { return m == ap::ItemBatch::Mode::CatchUp; }));
+  CHECK(std::ranges::all_of(g.modes, [](auto m) { return m == ap::ItemBatch::Mode::CatchUp; }));
   CHECK(!fs::exists(dir.path / ap::CheckLog::unbound_file_name(save.save_id)));
   CHECK(fs::exists(dir.path / ap::CheckLog::merged_file_name(save.save_id, b.seed, b.slot)));
   CHECK(g.no_duplicates());
 }
 
 TEST(fake_bind_declined_stays_unbound_until_next_connect) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   Game g(dir.path);
   g.bind = Game::Bind::Decline;
@@ -272,7 +289,7 @@ TEST(fake_bind_declined_stays_unbound_until_next_connect) {
 }
 
 TEST(fake_bound_save_of_another_seed_is_refused) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   auto save = ap::SaveBinding::create();
   save.seed = "99998888777766665555";
@@ -282,7 +299,7 @@ TEST(fake_bound_save_of_another_seed_is_refused) {
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::BindingProblem>() == 1; }));
-  if (auto* p = g.last<ap::event::BindingProblem>()) {
+  if (const auto* p = g.last<ap::event::BindingProblem>()) {
     CHECK(p->kind == ap::event::BindingProblem::Kind::SeedMismatch);
     CHECK(p->save_seed == save.seed);
     CHECK(p->server_seed == server.with_room([](fake::Room& r) { return r.seed; }));
@@ -297,7 +314,7 @@ TEST(fake_bound_save_of_another_seed_is_refused) {
 }
 
 TEST(fake_bound_save_of_another_slot_is_refused) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   auto seed = server.with_room([](fake::Room& r) { return r.seed; });
   auto save = ap::SaveBinding::create();
@@ -308,7 +325,7 @@ TEST(fake_bound_save_of_another_slot_is_refused) {
   g.client.load_save(save);
   g.client.connect(server.url(), "Somebody");  // a bound save connects as its own slot
   CHECK(g.run_until([&] { return g.count<ap::event::BindingProblem>() == 1; }));
-  if (auto* p = g.last<ap::event::BindingProblem>()) {
+  if (const auto* p = g.last<ap::event::BindingProblem>()) {
     CHECK(p->kind == ap::event::BindingProblem::Kind::SlotMismatch);
     CHECK(p->save_slot == 7 && p->server_slot == kSelf);
   }
@@ -322,13 +339,13 @@ TEST(fake_bound_save_of_another_slot_is_refused) {
 }
 
 TEST(fake_refused_slot) {
-  TempDir dir;
-  fake::Server server(room_with(0));
+  TempDir const dir;
+  fake::Server const server(room_with(0));
   Game g(dir.path);
   g.client.load_save(ap::SaveBinding::create());
   g.client.connect(server.url(), "Nobody");
   CHECK(g.run_until([&] { return g.count<ap::event::Refused>() == 1; }));
-  if (auto* r = g.last<ap::event::Refused>()) {
+  if (const auto* r = g.last<ap::event::Refused>()) {
     CHECK(r->errors == std::vector<std::string>{"InvalidSlot"});
   }
   CHECK(g.client.state() == ap::ConnectionState::Refused);
@@ -338,7 +355,7 @@ TEST(fake_refused_slot) {
 // ---------------------------------------------------------------- server rollback
 
 TEST(fake_rollback_stops_items_and_clears_when_restored) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(5));
   auto save = bound_save(server, dir.path);
   auto newer = server.with_room([](fake::Room& r) { return r.items; });
@@ -348,7 +365,7 @@ TEST(fake_rollback_stops_items_and_clears_when_restored) {
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1; }));
-  if (auto* r = g.last<ap::event::ServerRollback>()) {
+  if (const auto* r = g.last<ap::event::ServerRollback>()) {
     CHECK(r->save_items == 5 && r->server_items == 3);
     CHECK(r->resync_available);
   }
@@ -371,8 +388,8 @@ TEST(fake_rollback_stops_items_and_clears_when_restored) {
   });
   server.drop();
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollbackResolved>() == 1; }));
-  if (auto* r = g.last<ap::event::ServerRollbackResolved>()) CHECK(!r->by_resync);
-  CHECK(g.run_until([&] { return g.applied.size() == 1 && g.applied.count(5); }));
+  if (const auto* r = g.last<ap::event::ServerRollbackResolved>()) CHECK(!r->by_resync);
+  CHECK(g.run_until([&] { return g.applied.size() == 1 && g.applied.contains(5); }));
   CHECK(!g.client.server_rollback());
   CHECK(g.client.binding().applied_count == 6);
   CHECK(fake::wait_until([&] { return checks_sent(server, 1001) >= 2; }));  // resent
@@ -380,7 +397,7 @@ TEST(fake_rollback_stops_items_and_clears_when_restored) {
 }
 
 TEST(fake_rollback_same_length_other_entries) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(5));
   auto save = bound_save(server, dir.path);
   server.with_room([](fake::Room& r) { r.items[2].item = 4242; });  // re-hosted: another list
@@ -388,7 +405,7 @@ TEST(fake_rollback_same_length_other_entries) {
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1; }));
-  if (auto* r = g.last<ap::event::ServerRollback>()) {
+  if (const auto* r = g.last<ap::event::ServerRollback>()) {
     CHECK(r->save_items == 5 && r->server_items == 5);
   }
   g.run_for(200ms);
@@ -396,7 +413,7 @@ TEST(fake_rollback_same_length_other_entries) {
 }
 
 TEST(fake_rollback_detected_mid_session) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(5));
   auto save = bound_save(server, dir.path);
   Game g(dir.path);
@@ -422,9 +439,12 @@ struct ResyncSetup {
   std::vector<ap::Item> old_list, new_list;
 
   ResyncSetup() {
-    ap::Item s{0, 77, -2, 0, 0};
-    auto a = from_other(2001, 101), b = from_other(2002, 102), c = from_other(2003, 103),
-         d = from_other(2004, 104), e = from_other(2005, 105);
+    ap::Item const s{.index = 0, .item = 77, .location = -2, .player = 0, .flags = 0};
+    auto a = from_other(2001, 101);
+    auto b = from_other(2002, 102);
+    auto c = from_other(2003, 103);
+    auto d = from_other(2004, 104);
+    auto e = from_other(2005, 105);
     old_list = {s, a, b, c, d};
     new_list = {s, c, a, e, s};
     for (size_t k = 0; k < old_list.size(); ++k) old_list[k].index = static_cast<int64_t>(k);
@@ -442,8 +462,8 @@ TEST(fake_resync_matches_by_identity) {
   g.client.connect(s.server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::ResyncReady>() == 1; }));
   CHECK(g.count<ap::event::ServerRollback>() == 1);
-  if (auto* r = g.last<ap::event::ServerRollback>()) CHECK(r->resync_available);
-  if (auto* r = g.last<ap::event::ResyncReady>()) CHECK(r->available);
+  if (const auto* r = g.last<ap::event::ServerRollback>()) CHECK(r->resync_available);
+  if (const auto* r = g.last<ap::event::ResyncReady>()) CHECK(r->available);
   auto p = g.client.preview_resync();
   CHECK(p.status == ap::ResyncPreview::Status::Available);
   CHECK(p.matched.size() == 2);  // C and A, by (finding player, location), not by position
@@ -458,8 +478,8 @@ TEST(fake_resync_matches_by_identity) {
   auto done = g.client.resync();
   CHECK(done.status == ap::ResyncPreview::Status::Available);
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollbackResolved>() == 1; }));
-  if (auto* r = g.last<ap::event::ServerRollbackResolved>()) CHECK(r->by_resync);
-  CHECK(g.run_until([&] { return g.applied.size() == 1 && g.applied.count(3); }));  // E
+  if (const auto* r = g.last<ap::event::ServerRollbackResolved>()) CHECK(r->by_resync);
+  CHECK(g.run_until([&] { return g.applied.size() == 1 && g.applied.contains(3); }));  // E
   CHECK(!g.modes.empty() && g.modes.back() == ap::ItemBatch::Mode::Retry);
   auto b = g.client.binding();
   CHECK(b.applied_count == 5);
@@ -468,7 +488,7 @@ TEST(fake_resync_matches_by_identity) {
   // The other player's B comes back: applied silently, not given again.
   s.server.give({from_other(2002, 102)});
   CHECK(g.run_until([&] { return g.count<ap::event::PickupsConfirmed>() == 1; }));
-  if (auto* c = g.last<ap::event::PickupsConfirmed>()) {
+  if (const auto* c = g.last<ap::event::PickupsConfirmed>()) {
     CHECK(c->items.size() == 1 && !c->items.empty() && c->items[0].location == 2002);
   }
   g.run_for(200ms);
@@ -479,16 +499,16 @@ TEST(fake_resync_matches_by_identity) {
 }
 
 TEST(fake_resync_unavailable_without_the_item_list_cache) {
-  ResyncSetup s;
+  ResyncSetup const s;
   for (const auto& e : fs::directory_iterator(s.dir.path)) {
-    if (e.path().filename().string().rfind("items-", 0) == 0) fs::remove(e.path());
+    if (e.path().filename().string().starts_with("items-")) fs::remove(e.path());
   }
   Game g(s.dir.path);
   g.client.load_save(s.save);
   g.client.connect(s.server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::ResyncReady>() == 1; }));
-  if (auto* r = g.last<ap::event::ServerRollback>()) CHECK(!r->resync_available);
-  if (auto* r = g.last<ap::event::ResyncReady>()) CHECK(!r->available);
+  if (const auto* r = g.last<ap::event::ServerRollback>()) CHECK(!r->resync_available);
+  if (const auto* r = g.last<ap::event::ResyncReady>()) CHECK(!r->available);
   CHECK(g.client.preview_resync().status == ap::ResyncPreview::Status::Unavailable);
   CHECK(g.client.resync().status == ap::ResyncPreview::Status::Unavailable);
   g.run_for(200ms);
@@ -498,7 +518,7 @@ TEST(fake_resync_unavailable_without_the_item_list_cache) {
 }
 
 TEST(fake_resync_unavailable_with_a_damaged_item_list_cache) {
-  ResyncSetup s;
+  ResyncSetup const s;
   // Line 4 of 7 (entry 2) damaged: only entries 0 and 1 are readable, fewer than N = 5.
   auto path = s.dir.path / ap::ItemListCache::file_name(s.save.seed, s.save.slot);
   std::vector<std::string> lines;
@@ -531,7 +551,7 @@ TEST(fake_resync_waits_for_the_readiness_probe) {
     if (command.value("cmd", "") != "Get" || !command.contains("gml_archipelago_probe")) {
       return false;
     }
-    probes.push_back({c.id, command});
+    probes.push_back({.conn = c.id, .command = command});
     return true;  // not answered yet: the server is "still processing"
   });
   auto probe_count = [&] { return s.server.with_room([&](fake::Room&) { return probes.size(); }); };
@@ -543,8 +563,10 @@ TEST(fake_resync_waits_for_the_readiness_probe) {
   // Sync, then the probe, after the resent check log, on the same connection.
   {
     auto all = s.server.commands();
-    int checks = -1, sync = -1, get = -1;
-    for (int k = 0; k < static_cast<int>(all.size()); ++k) {
+    int checks = -1;
+    int sync = -1;
+    int get = -1;
+    for (int k = 0; std::cmp_less(k, all.size()); ++k) {
       auto cmd = all[static_cast<size_t>(k)].value("cmd", "");
       if (cmd == "LocationChecks" && checks < 0) checks = k;
       if (cmd == "Sync" && sync < 0) sync = k;
@@ -578,14 +600,14 @@ TEST(fake_resync_waits_for_the_readiness_probe) {
   CHECK(g.client.preview_resync().status == ap::ResyncPreview::Status::NotReady);
   answer(1);
   CHECK(g.run_until([&] { return g.count<ap::event::ResyncReady>() == 1; }));
-  if (auto* r = g.last<ap::event::ResyncReady>()) CHECK(r->available);
+  if (const auto* r = g.last<ap::event::ResyncReady>()) CHECK(r->available);
   CHECK(g.client.preview_resync().status == ap::ResyncPreview::Status::Available);
 }
 
 // ---------------------------------------------------------------- dropped connections
 
 TEST(fake_drop_while_live_items_arrive) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
   Game g(dir.path);
@@ -608,7 +630,7 @@ TEST(fake_drop_while_live_items_arrive) {
 }
 
 TEST(fake_drop_between_location_checks_and_the_reply) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(0));
   auto save = bound_save(server, dir.path);
   // The server processes the first LocationChecks for 1002 (our own item) and for 1001
@@ -643,7 +665,7 @@ TEST(fake_drop_between_location_checks_and_the_reply) {
   CHECK(checks_sent(server, 1002) >= 2);             // resent on the new connection
   int goals = 0;                                     // resent on the new connection
   for (const auto& c : server.commands("StatusUpdate")) {
-    goals += c.value("status", 0) == 30 && c.value("conn", 0) == 3;
+    goals += static_cast<int>(c.value("status", 0) == 30 && c.value("conn", 0) == 3);
   }
   CHECK(goals >= 1);
   CHECK(g.client.pending_check_count() == 0);
@@ -651,7 +673,7 @@ TEST(fake_drop_between_location_checks_and_the_reply) {
 }
 
 TEST(fake_drop_before_the_server_processes_checks) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(0));
   auto save = bound_save(server, dir.path);
   std::atomic<bool> dropped{false};
@@ -677,7 +699,7 @@ TEST(fake_drop_before_the_server_processes_checks) {
 
 // A Found item the game hasn't reported when the server's entry comes gives way to it.
 TEST(fake_found_item_gives_way_to_the_server_entry) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(0));
   auto save = bound_save(server, dir.path);
   Game g(dir.path);
@@ -698,7 +720,7 @@ TEST(fake_found_item_gives_way_to_the_server_entry) {
 }
 
 TEST(fake_drop_during_connect) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   std::atomic<int> drops{0};
   server.set_hook([&](fake::Conn& c, const json& command) {
@@ -721,7 +743,7 @@ TEST(fake_drop_during_connect) {
 }
 
 TEST(fake_drop_while_a_bind_is_proposed) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   Game g(dir.path);
   g.bind = Game::Bind::Ignore;
@@ -741,7 +763,7 @@ TEST(fake_drop_while_a_bind_is_proposed) {
   g.client.confirm_bind();
   CHECK(g.run_until([&] { return g.applied.size() == 3; }));
   CHECK(g.count<ap::event::SaveBound>() == 1);
-  if (auto* b = g.last<ap::event::SaveBound>()) CHECK(b->merged_checks == 1);
+  if (const auto* b = g.last<ap::event::SaveBound>()) CHECK(b->merged_checks == 1);
   auto b = g.client.binding();
   auto merged = dir.path / ap::CheckLog::merged_file_name(save.save_id, b.seed, b.slot);
   CHECK(fs::exists(merged) && !fs::exists(merged.string() + ".2"));
@@ -752,7 +774,7 @@ TEST(fake_drop_while_a_bind_is_proposed) {
 // The session's sends race the socket closing under them: a send queued while the connection
 // is going away must not take the I/O thread down.
 TEST(fake_sends_while_the_connection_drops) {
-  fake::Room room = room_with(0, 400);
+  fake::Room const room = room_with(0, 400);
   fake::Server server(room);
   ap::SessionConfig cfg;
   cfg.game = "Test Game";
@@ -764,7 +786,7 @@ TEST(fake_sends_while_the_connection_drops) {
     std::thread spam([&] {
       for (int64_t k = 0; !stop; ++k) {
         if (k % 64 == 0) std::this_thread::sleep_for(100us);  // bursts, not an endless queue
-        session.location_checks({1001 + k % 400});
+        session.location_checks({1001 + (k % 400)});
         session.say("hello");
         session.get({"key"});
       }
@@ -808,12 +830,14 @@ double ms_since(std::chrono::steady_clock::time_point t) {
 
 TEST(fake_large_backlog) {
   constexpr size_t kItems = 10000;
-  TempDir dir;
+  TempDir const dir;
   fake::Room room = room_with(0);
   for (size_t k = 0; k < kItems; ++k) {
     // mostly other players' finds, every tenth a starting item (special location)
-    room.items.push_back(k % 10 ? from_other(static_cast<int64_t>(10000 + k), 100 + k % 50)
-                                : ap::Item{0, 77, -2, 0, 0});
+    room.items.push_back(
+        ((k % 10) != 0U)
+            ? from_other(static_cast<int64_t>(10000 + k), static_cast<int64_t>(100 + (k % 50)))
+            : ap::Item{.index = 0, .item = 77, .location = -2, .player = 0, .flags = 0});
     room.items.back().index = static_cast<int64_t>(k);
   }
   fake::Server server(room);
@@ -829,7 +853,7 @@ TEST(fake_large_backlog) {
     g.frame();
     return g.client.pending_count() == kItems;
   }));
-  double to_offered = ms_since(t0);
+  double const to_offered = ms_since(t0);
   g.apply = true;
   auto t1 = std::chrono::steady_clock::now();
   size_t frames = 0;
@@ -837,12 +861,11 @@ TEST(fake_large_backlog) {
     g.frame();
     ++frames;
   }
-  double to_apply = ms_since(t1);
+  double const to_apply = ms_since(t1);
   CHECK(g.applied.size() == kItems);
-  CHECK(g.client.binding().applied_count == static_cast<int64_t>(kItems));
+  CHECK(std::cmp_equal(g.client.binding().applied_count, kItems));
   CHECK(g.no_duplicates());
-  CHECK(std::all_of(g.modes.begin(), g.modes.end(),
-                    [](auto m) { return m == ap::ItemBatch::Mode::CatchUp; }));
+  CHECK(std::ranges::all_of(g.modes, [](auto m) { return m == ap::ItemBatch::Mode::CatchUp; }));
   auto save = g.client.binding();
   auto encoded = save.encode().size();
 
@@ -851,7 +874,7 @@ TEST(fake_large_backlog) {
   server.drop();
   CHECK(g.run_until([&] { return server.connections() == 2 && g.connected(); }));
   g.run_for(100ms);
-  double reconnect = ms_since(t2);
+  double const reconnect = ms_since(t2);
   CHECK(g.client.pending_count() == 0 && g.count<ap::event::ServerRollback>() == 0);
 
   // Then 2,000 live items, one packet each, as fast as the server can send them.
@@ -861,7 +884,7 @@ TEST(fake_large_backlog) {
     server.give({from_other(static_cast<int64_t>(50000 + k), 300)});
   }
   CHECK(g.run_until([&] { return g.applied.size() == kItems + kLive; }, 60s));
-  double live = ms_since(t3);
+  double const live = ms_since(t3);
   CHECK(g.no_duplicates());
 
   // A reloaded save with the whole list: the load and the check on connect.
@@ -874,25 +897,26 @@ TEST(fake_large_backlog) {
     again.run_for(50ms);
     CHECK(again.client.pending_count() == 0 && again.applied.empty());
   }
-  double reload = ms_since(t4);
+  double const reload = ms_since(t4);
   auto memory_after = peak_memory_kib();
 
   std::printf(
       "  backlog of %zu: offered %.0f ms after connect(), applied in %.0f ms (%zu frames of 64, "
       "%.1f us/frame); reconnect %.0f ms; %zu live packets %.0f ms; reload and connect %.0f ms; "
       "binding %zu bytes; peak memory %zu -> %zu KiB\n",
-      kItems, to_offered, to_apply, frames, frames ? to_apply * 1000 / frames : 0.0, reconnect,
-      kLive, live, reload, encoded, memory_before, memory_after);
+      kItems, to_offered, to_apply, frames,
+      (frames != 0U) ? to_apply * 1000 / static_cast<double>(frames) : 0.0, reconnect, kLive, live,
+      reload, encoded, memory_before, memory_after);
   CHECK(to_offered < 5000);
   CHECK(to_apply < 5000);
   CHECK(live < 30000);
-  CHECK(memory_after - memory_before < 256 * 1024);
+  CHECK(memory_after - memory_before < size_t{256} * 1024);
 }
 
 // ---------------------------------------------------------------- malformed packets
 
 TEST(fake_malformed_and_unexpected_packets) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
   Game g(dir.path);
@@ -907,38 +931,44 @@ TEST(fake_malformed_and_unexpected_packets) {
     // doesn't; -1: either (it depends on the platform's library), as long as nothing breaks
     int error;
   };
-  std::vector<Case> cases = {
-      {"this is not json", 1},
-      {R"({"cmd":"PrintJSON"})", 1},  // an object, not a list of commands
-      {"[]", 0},
-      {"[1, 2, 3]", 1},
-      {R"([{"cmd":"NoSuchCommand","x":1}])", 0},
-      {R"([{"nocmd":1}])", 1},
-      {R"([{"cmd":42}])", 1},
-      {R"([{"cmd":"ReceivedItems"}])", 1},
-      {R"([{"cmd":"ReceivedItems","index":"3","items":[]}])", 1},
-      {R"([{"cmd":"ReceivedItems","index":3,"items":[{"item":"x","location":1,"player":2}]}])", 1},
-      {R"([{"cmd":"ReceivedItems","index":3,"items":[{"location":1,"player":2}]}])", 1},
-      {R"([{"cmd":"ReceivedItems","index":3,"items":{"a":1}}])", 1},
-      {R"([{"cmd":"ReceivedItems","index":3,"items":[]}])", 0},
-      {R"([{"cmd":"ReceivedItems","index":-5,"items":[{"item":1,"location":1,"player":2}]}])", 0},
-      {R"([{"cmd":"LocationInfo","locations":5}])", 1},
-      {R"([{"cmd":"LocationInfo"}])", 0},
-      {R"([{"cmd":"RoomUpdate","checked_locations":"x"}])", 1},
-      {R"([{"cmd":"RoomUpdate","checked_locations":[1001.5]}])", 0},
-      {R"([{"cmd":"PrintJSON","data":"x"}])", 1},
-      {R"([{"cmd":"PrintJSON","data":[{"type":"item_id","text":5}]}])", 1},
-      {R"([{"cmd":"PrintJSON"}])", 0},
-      {R"([{"cmd":"Retrieved","keys":5}])", 0},  // passed on, as a key ""
-      {R"([{"cmd":"Retrieved"}])", 0},
-      {R"([{"cmd":"SetReply"}])", 0},
-      {R"([{"cmd":"Bounced","data":1,"games":"x"}])", 1},
-      {R"([{"cmd":"DataPackage","data":{"games":{"Test Game":{"item_name_to_id":5}}}}])", -1},
-      {R"([{"cmd":"InvalidPacket","type":"cmd","text":"x"}])", 0},
+  std::vector<Case> const cases = {
+      {.text = "this is not json", .error = 1},
+      {.text = R"({"cmd":"PrintJSON"})", .error = 1},  // an object, not a list of commands
+      {.text = "[]", .error = 0},
+      {.text = "[1, 2, 3]", .error = 1},
+      {.text = R"([{"cmd":"NoSuchCommand","x":1}])", .error = 0},
+      {.text = R"([{"nocmd":1}])", .error = 1},
+      {.text = R"([{"cmd":42}])", .error = 1},
+      {.text = R"([{"cmd":"ReceivedItems"}])", .error = 1},
+      {.text = R"([{"cmd":"ReceivedItems","index":"3","items":[]}])", .error = 1},
+      {.text =
+           R"([{"cmd":"ReceivedItems","index":3,"items":[{"item":"x","location":1,"player":2}]}])",
+       .error = 1},
+      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":[{"location":1,"player":2}]}])",
+       .error = 1},
+      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":{"a":1}}])", .error = 1},
+      {.text = R"([{"cmd":"ReceivedItems","index":3,"items":[]}])", .error = 0},
+      {.text =
+           R"([{"cmd":"ReceivedItems","index":-5,"items":[{"item":1,"location":1,"player":2}]}])",
+       .error = 0},
+      {.text = R"([{"cmd":"LocationInfo","locations":5}])", .error = 1},
+      {.text = R"([{"cmd":"LocationInfo"}])", .error = 0},
+      {.text = R"([{"cmd":"RoomUpdate","checked_locations":"x"}])", .error = 1},
+      {.text = R"([{"cmd":"RoomUpdate","checked_locations":[1001.5]}])", .error = 0},
+      {.text = R"([{"cmd":"PrintJSON","data":"x"}])", .error = 1},
+      {.text = R"([{"cmd":"PrintJSON","data":[{"type":"item_id","text":5}]}])", .error = 1},
+      {.text = R"([{"cmd":"PrintJSON"}])", .error = 0},
+      {.text = R"([{"cmd":"Retrieved","keys":5}])", .error = 0},  // passed on, as a key ""
+      {.text = R"([{"cmd":"Retrieved"}])", .error = 0},
+      {.text = R"([{"cmd":"SetReply"}])", .error = 0},
+      {.text = R"([{"cmd":"Bounced","data":1,"games":"x"}])", .error = 1},
+      {.text = R"([{"cmd":"DataPackage","data":{"games":{"Test Game":{"item_name_to_id":5}}}}])",
+       .error = -1},
+      {.text = R"([{"cmd":"InvalidPacket","type":"cmd","text":"x"}])", .error = 0},
   };
   for (const auto& c : cases) {
     auto errors = std::count_if(g.events.begin(), g.events.end(), [](const ap::Event& e) {
-      auto* l = std::get_if<ap::event::Log>(&e);
+      const auto* l = std::get_if<ap::event::Log>(&e);
       return l && l->text.find("onmessage() error") != std::string::npos;
     });
     server.send_text(c.text);
@@ -947,20 +977,20 @@ TEST(fake_malformed_and_unexpected_packets) {
                               {"type", "Chat"},
                               {"message", c.text},
                               {"data", json::array({{{"text", "marker"}}})}}}));
-    bool seen = g.run_until(
+    bool const seen = g.run_until(
         [&] {
           for (const auto& e : g.events) {
-            if (auto* p = std::get_if<ap::event::PrintJSON>(&e); p && p->message == c.text)
+            if (const auto* p = std::get_if<ap::event::PrintJSON>(&e); p && p->message == c.text)
               return true;
           }
           return false;
         },
         5s);
     auto now = std::count_if(g.events.begin(), g.events.end(), [](const ap::Event& e) {
-      auto* l = std::get_if<ap::event::Log>(&e);
+      const auto* l = std::get_if<ap::event::Log>(&e);
       return l && l->text.find("onmessage() error") != std::string::npos;
     });
-    bool as_expected = c.error < 0 || (now > errors) == (c.error == 1);
+    bool const as_expected = c.error < 0 || (now > errors) == (c.error == 1);
     if (!seen || !as_expected) {
       std::printf("  case %s: %s, error %s\n", c.text.c_str(), seen ? "handled" : "NOT handled",
                   now > errors ? "reported" : "not reported");
@@ -978,7 +1008,7 @@ TEST(fake_malformed_and_unexpected_packets) {
 }
 
 TEST(fake_out_of_order_item_indexes) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
   Game g(dir.path);
@@ -1024,7 +1054,7 @@ TEST(fake_out_of_order_item_indexes) {
 }
 
 TEST(fake_room_info_again_mid_session) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
   Game g(dir.path);
@@ -1043,7 +1073,7 @@ TEST(fake_room_info_again_mid_session) {
 // A Connected that apclientpp can't read leaves the connection unusable, not the client broken:
 // the slot doesn't count as connected, nothing is sent for it, and the next connection works.
 TEST(fake_broken_connected_packet) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(3));
   auto save = bound_save(server, dir.path);
   std::atomic<bool> broken{true};
@@ -1070,7 +1100,7 @@ TEST(fake_broken_connected_packet) {
 // rollback show until a full list arrives (the re-sync probe's Sync asks for one at once), with
 // no items meanwhile; then everything is as before.
 TEST(fake_connected_and_items_in_separate_messages) {
-  TempDir dir;
+  TempDir const dir;
   fake::Server server(room_with(5));
   auto save = bound_save(server, dir.path);
   server.give({from_other(2100, 900), from_other(2101, 901)});
@@ -1095,7 +1125,7 @@ TEST(fake_connected_and_items_in_separate_messages) {
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 7; }));
   if (later.joinable()) later.join();
   g.run_for(200ms);
-  CHECK(g.applied.size() == 2 && g.applied.count(5) && g.applied.count(6));
+  CHECK(g.applied.size() == 2 && g.applied.contains(5) && g.applied.contains(6));
   CHECK(g.count<ap::event::ServerRollback>() == 1);
   CHECK(g.no_duplicates());
 }
