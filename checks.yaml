@@ -18,16 +18,20 @@
 # a value continued on lines indented further, and lists as `[a, b]`.
 
 - name: Formatting
-  rule: C and C++ in Google style with 2-space indents and 100 columns, includes sorted and grouped
-    (windows.h first); CMake, Nix and Python formatted the same way
+  rule: each language formatted as its guide has it, at 100 columns (C and C++ clang-format's
+    Google style, includes grouped as Google orders them with windows.h first; Python ruff, its
+    imports grouped as Google's; CMake gersemi; Nix alejandra)
   verify: task fmt-check
   implementation: [.clang-format, .gersemirc, ruff.toml, flake.nix]
+  pages: [style]
   read-when: Always; run `task fmt` before committing.
 
 - name: Compiler warnings
   rule: MSVC /W4 /permissive- and its extra level-4 list; clang and gcc -Wall -Wextra with -Wshadow,
-    -Wconversion, -Wold-style-cast, -Wformat=2 and the rest; on our targets only, as errors in the
-    strict presets; dependencies' headers are SYSTEM
+    -Wconversion, -Wold-style-cast, -Wformat=2 and the rest, and clang's -Wexit-time-destructors and
+    -Wglobal-constructors on the libraries and examples (not the tests, as doctest registers each case
+    through a global); on our targets only, as errors in the strict presets; dependencies' headers
+    are SYSTEM
   verify: task verify
   implementation: [cmake/options.cmake]
   pages: [errors]
@@ -39,34 +43,64 @@
   implementation: [CMakePresets.json]
 
 - name: clang-tidy
-  rule: static analysis, with every disabled check's reason and the debt counted
-  verify: task lint
+  rule: static analysis (bugprone, clang-analyzer, concurrency, cppcoreguidelines, google, misc,
+    modernize, performance, portability, readability), with every disabled check's reason and the
+    debt counted
+  verify: task lint-cpp
   implementation: [.clang-tidy, archipelago/tests/.clang-tidy, hot-reload/tests/.clang-tidy,
-    hot-reload/host/.clang-tidy, hot-reload/examples/.clang-tidy]
+    hot-reload/examples/.clang-tidy]
+  pages: [style]
+
+- name: cpplint
+  rule: Google's linter for its C++ guide (license lines, include guards and order, banned headers
+    and constructs), with the categories it misreads filtered and why
+  verify: task lint-cpp
+  implementation: [CPPLINT.cfg, archipelago/src/wswrap/CPPLINT.cfg]
+  pages: [style, comments]
+
+- name: pylint
+  rule: the Google Python Style Guide, as Google's pylintrc checks it, at 100 columns
+  verify: task lint-python
+  implementation: [.pylintrc]
+  pages: [style]
+
+- name: shellcheck
+  rule: the shell scripts, as the Google Shell Style Guide asks
+  verify: task lint-shell
+  implementation: [Taskfile.yaml]
+  pages: [style]
+
+- name: markdownlint
+  rule: the Google Markdown style guide (ATX headings, `*` lists indented 4, fenced code with its
+    language), at 100 columns
+  verify: task lint-markdown
+  implementation: [.markdownlint-cli2.jsonc]
+  pages: [style]
 
 - name: clang-tidy's naming
-  rule: identifiers' case, by kind (readability-identifier-naming)
-  verify: task lint
+  rule: identifiers' case, by kind (readability-identifier-naming); it doesn't report a name used
+    inside a macro's body (it can't rename it there), so review checks those
+  verify: task lint-cpp
   implementation: [.clang-tidy]
   pages: [naming]
 
 - name: clang-tidy's cognitive complexity
   rule: no function more complex than today's worst; the limit is lowered, never raised
-  verify: task lint
+  verify: task lint-cpp
   implementation: [.clang-tidy]
   pages: [readability]
 
 - name: clang-tidy's banned functions
   rule: no console output, sleeps, thread creation other than an owned std::thread, or detach, each
     with its replacement in the message (bugprone-unsafe-functions)
-  verify: task lint
+  verify: task lint-cpp
   implementation: [.clang-tidy, archipelago/tests/.clang-tidy, hot-reload/tests/.clang-tidy,
     hot-reload/examples/.clang-tidy]
   pages: [threads, testing, errors]
 
 - name: clang-tidy's exception escape
   rule: nothing escapes an entry function (bugprone-exception-escape)
-  verify: task lint
+  verify: task lint-cpp
   implementation: [.clang-tidy]
   pages: [entry-points]
 
@@ -99,7 +133,7 @@
 - name: The fake-server tests
   rule: the session against a scripted server, including its threads and reconnects
   verify: task test
-  implementation: [archipelago/tests/fake_server.cpp, archipelago/tests/fake_server_test.cpp]
+  implementation: [archipelago/tests/fake_server.cc, archipelago/tests/fake_server_test.cc]
   pages: [threads]
 
 - name: The reload test
@@ -109,13 +143,13 @@
   pages: [entry-points]
 
 - name: The mod's ABI check
-  rule: The hot-reload contract is an ABI; an incompatible change to mod.h bumps
+  rule: The hot-reload contract is an ABI; an incompatible change to mod_abi.h bumps
     GML_MOD_ABI_VERSION, marks new members `Since ABI <n>` and says so in the commit; GML_MOD
     refuses a host of another ABI
   verify: task test
-  implementation: [hot-reload/include/gml/mod.h, hot-reload/tests/reload-test.ps1]
+  implementation: [hot-reload/include/gml/mod_abi.h, hot-reload/tests/reload-test.ps1]
   review: hot-reload/AGENTS.md
-  read-when: Changing mod.h or mod.hpp.
+  read-when: Changing mod_abi.h or mod.h.
 
 - name: The client's tests
   rule: archipelago/SPEC.md binds the client; a behaviour change updates it in the same commit, with
@@ -128,7 +162,7 @@
 - name: The smoke test
   rule: the client against a real Archipelago server (x86_64 Linux)
   verify: task smoke
-  implementation: [archipelago/tests/smoke.cpp, archipelago/tests/smoke-test.sh]
+  implementation: [archipelago/tests/smoke.cc, archipelago/tests/smoke-test.sh]
 
 - name: Reproducible host
   rule: Windows builds are reproducible; the hot-reload host DLL holds no name from an anonymous

@@ -18,7 +18,7 @@ function Send-Command([string]$Line) {
   } finally { $client.Close() }
 }
 
-# the bonus the hooked game_score currently adds: score - round * 10 on the latest output line
+# the bonus the hooked GameScore currently adds: score - round * 10 on the latest output line
 function Get-Bonus {
   $line = Get-Content $out -Tail 1 -ErrorAction SilentlyContinue
   if ($line -match '^round (\d+) score (-?\d+)$') { [int]$Matches[2] - 10 * [int]$Matches[1] }

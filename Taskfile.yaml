@@ -9,8 +9,10 @@ vars:
   # compiler's and CMake's warnings as errors; native is always strict.
   PRESET: '{{.PRESET | default (eq OS "windows" | ternary "msvc" "native")}}'
   STRICT: '{{if eq .PRESET "native"}}native{{else}}{{.PRESET}}-strict{{end}}'
-  # Python 3.11 or later for tools/, run isolated (the dev shell has it).
-  PYTHON: '{{.PYTHON | default (eq OS "windows" | ternary "python" "python3")}} -I'
+  # Python 3.11 or later for tools/ (the dev shell has it), without PYTHON* variables or the
+  # user's site-packages (-E -s). The script's own folder stays on the path, so the tools import
+  # each other by name; the unit tests add -P, and unittest puts tools/ on the path (-t tools).
+  PYTHON: '{{.PYTHON | default (eq OS "windows" | ternary "python" "python3")}} -E -s'
 
 tasks:
   default:
@@ -56,7 +58,7 @@ tasks:
       - build/native/stage/bin/smoke-test.sh
 
   fmt:
-    desc: Format C/C++, CMake, Nix and Python sources (needs Nix)
+    desc: Format C/C++, CMake, Nix and Python, with Python's imports sorted (needs Nix)
     cmd: nix fmt
 
   fmt-check:
@@ -64,19 +66,40 @@ tasks:
     cmd: nix fmt -- --check
 
   lint:
-    desc: Run clang-tidy (.clang-tidy) on our sources with the cross-strict compile database (the default dev shell)
+    desc: Run every language's linters (docs/standards/style.md), in the default dev shell
+    cmds:
+      - task: lint-cpp
+      - task: lint-python
+      - task: lint-shell
+      - task: lint-markdown
+
+  lint-cpp:
+    desc: Run clang-tidy (.clang-tidy, on the cross-strict compile database) and cpplint (CPPLINT.cfg) on our C and C++
     preconditions:
       - sh: command -v clang-cl >/dev/null && test -n "${WINSDK_DIR:-}"
         msg: "clang-tidy needs the cross toolchain and the Windows SDK: run it in `nix develop`"
     cmds:
       - cmake --preset cross-strict
-      - git ls-files -z --cached --others --exclude-standard -- 'hot-reload/*.cpp' 'archipelago/*.cpp' | xargs -0 -P "{{numCPU}}" -n 1 clang-tidy -p build/cross-strict --quiet
+      - git ls-files -z --cached --others --exclude-standard -- 'hot-reload/*.cc' 'archipelago/*.cc' | xargs -0 -P "{{numCPU}}" -n 1 clang-tidy -p build/cross-strict --quiet
+      - cpplint --recursive --quiet hot-reload archipelago
+
+  lint-python:
+    desc: Run pylint with Google's pylintrc (.pylintrc) on tools/
+    cmd: pylint --rcfile=.pylintrc --score=no tools
+
+  lint-shell:
+    desc: Run shellcheck on the shell scripts
+    cmd: git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
+
+  lint-markdown:
+    desc: Run markdownlint (.markdownlint-cli2.jsonc) on the Markdown
+    cmd: git ls-files -z -- '*.md' ':!.agents/**' ':!CLAUDE.md' ':!.github/PULL_REQUEST_TEMPLATE.md' | xargs -0 -r markdownlint-cli2
 
   markers:
     desc: Check that every NOLINT and std-exception marker names its check or page and gives a reason (tools/markers.toml), and test the check
     cmds:
       - '{{.PYTHON}} tools/check_markers.py . tools/markers.toml'
-      - '{{.PYTHON}} -m unittest discover -s tools -t tools -p test_check_markers.py'
+      - '{{.PYTHON}} -P -m unittest discover -s tools -t tools -p test_check_markers.py'
 
   generate:
     desc: Write the rules table in AGENTS.md and the checks table in docs/standards/README.md from the pages and checks.yaml
@@ -87,11 +110,11 @@ tasks:
     desc: Check the generated tables, the CLAUDE.md shims, the pages, checks.yaml, the citations in .agents and the exceptions that wait on an issue (tools/structure.toml), and test the check
     cmds:
       - '{{.PYTHON}} tools/structure.py check . tools/structure.toml'
-      - '{{.PYTHON}} -m unittest discover -s tools -t tools -p test_structure.py'
+      - '{{.PYTHON}} -P -m unittest discover -s tools -t tools -p test_structure.py'
 
 
   verify:
-    desc: What CI runs, on this platform - format check, clang-tidy, markers, structure, the strict build, every test that runs here
+    desc: What CI runs, on this platform - format check, the linters, markers, structure, the strict build, every test that runs here
     # Task ignores `platforms` on a `task:` call, so the platform-specific steps call it as a command.
     cmds:
       - cmd: '{{.TASK_EXE}} fmt-check'

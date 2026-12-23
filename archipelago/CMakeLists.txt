@@ -7,19 +7,21 @@ include(FetchContent)
 add_library(
   gml_archipelago_core
   STATIC
-  src/check_log.cpp
-  src/item_list_cache.cpp
-  src/items.cpp
-  src/location_cache.cpp
-  src/text.cpp
+  src/check_log.cc
+  src/item_list_cache.cc
+  src/items.cc
+  src/location_cache.cc
+  src/text.cc
 )
 add_library(gml::archipelago-core ALIAS gml_archipelago_core)
+# internal/: the headers the client's own sources share (text.h), out of consumers' reach.
 target_include_directories(
   gml_archipelago_core
   PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/internal
 )
 target_compile_features(gml_archipelago_core PUBLIC cxx_std_20)
-target_link_libraries(gml_archipelago_core PRIVATE gml_options)
+target_link_libraries(gml_archipelago_core PRIVATE gml_options gml_library_options)
 
 # --- third-party code (see README.md for licenses) ---
 # SOURCE_SUBDIR points at a folder that doesn't exist where we compile the sources ourselves,
@@ -180,11 +182,14 @@ endif()
 gml_third_party(gml_archipelago_ixwebsocket)
 
 # --- the session: apclientpp over IXWebSocket, on its own I/O thread ---
-add_library(gml_archipelago_session STATIC src/session.cpp)
+add_library(gml_archipelago_session STATIC src/session.cc)
 add_library(gml::archipelago-session ALIAS gml_archipelago_session)
 # src/wswrap first: our wswrap.hpp replaces apclientpp's websocketpp-based one. (SYSTEM folders
 # are searched after the others, so it stays first.)
-target_include_directories(gml_archipelago_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/wswrap)
+target_include_directories(
+  gml_archipelago_session
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/wswrap ${CMAKE_CURRENT_SOURCE_DIR}/internal
+)
 target_include_directories(
   gml_archipelago_session
   SYSTEM
@@ -193,15 +198,16 @@ target_include_directories(
 target_link_libraries(
   gml_archipelago_session
   PUBLIC gml_archipelago_core
-  PRIVATE gml_archipelago_ixwebsocket gml_options
+  PRIVATE gml_archipelago_ixwebsocket gml_options gml_library_options
 )
 if(WIN32)
   target_link_libraries(gml_archipelago_session PRIVATE shell32 ole32)
 endif()
 
 # --- the client: the session and the core, with the correctness rules between them ---
-add_library(gml_archipelago_client STATIC src/client.cpp)
+add_library(gml_archipelago_client STATIC src/client.cc)
 add_library(gml::archipelago ALIAS gml_archipelago_client)
+target_include_directories(gml_archipelago_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/internal)
 target_include_directories(
   gml_archipelago_client
   SYSTEM
@@ -210,11 +216,11 @@ target_include_directories(
 target_link_libraries(
   gml_archipelago_client
   PUBLIC gml_archipelago_session gml_archipelago_core
-  PRIVATE gml_options
+  PRIVATE gml_options gml_library_options
 )
 
 if(GML_BUILD_EXAMPLES)
-  # doctest, one header: fetched only for the tests. Its implementation is in tests/main.cpp.
+  # doctest, one header: fetched only for the tests. Its implementation is in tests/main.cc.
   FetchContent_Declare(
     gml_archipelago_doctest
     URL https://github.com/doctest/doctest/releases/download/v2.5.3/doctest-v2.5.3.tar.gz
@@ -233,11 +239,16 @@ if(GML_BUILD_EXAMPLES)
 
   add_executable(
     gml-archipelago-unit-tests
-    tests/check_log_test.cpp
-    tests/items_test.cpp
-    tests/item_list_cache_test.cpp
-    tests/location_cache_test.cpp
-    tests/main.cpp
+    tests/check_log_test.cc
+    tests/items_test.cc
+    tests/item_list_cache_test.cc
+    tests/location_cache_test.cc
+    tests/main.cc
+  )
+  # check_log_test uses text.h's file functions.
+  target_include_directories(
+    gml-archipelago-unit-tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/internal
   )
   target_link_libraries(
     gml-archipelago-unit-tests
@@ -248,10 +259,12 @@ if(GML_BUILD_EXAMPLES)
   # The client against a scripted fake server in the same process (127.0.0.1 only).
   add_executable(
     gml-archipelago-fake-server-tests
-    tests/fake_server.cpp
-    tests/fake_server_test.cpp
-    tests/main.cpp
+    tests/fake_server.cc
+    tests/fake_server_test.cc
+    tests/main.cc
   )
+  # fake_server.h is included by its path from the repository root, as Google's guide names headers.
+  target_include_directories(gml-archipelago-fake-server-tests PRIVATE ${game-mod-libs_SOURCE_DIR})
   target_include_directories(
     gml-archipelago-fake-server-tests
     SYSTEM
@@ -267,7 +280,7 @@ if(GML_BUILD_EXAMPLES)
   add_test(NAME gml-archipelago-fake-server-tests COMMAND gml-archipelago-fake-server-tests)
   set_tests_properties(gml-archipelago-fake-server-tests PROPERTIES TIMEOUT 300)
 
-  add_executable(gml-archipelago-smoke tests/smoke.cpp)
+  add_executable(gml-archipelago-smoke tests/smoke.cc)
   target_link_libraries(gml-archipelago-smoke PRIVATE gml_archipelago_client gml_options)
 
   install(

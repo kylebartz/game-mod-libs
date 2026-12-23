@@ -5,7 +5,7 @@
 # except those whose path (from the root) starts with an entry of exclude.
 [sources]
 folders = ["hot-reload", "archipelago"]
-suffixes = [".c", ".h", ".cpp", ".hpp"]
+suffixes = [".c", ".cc", ".h", ".hpp"]
 exclude = []
 
 # A std-exception names a page of this folder (README.md excluded); with check-names, a

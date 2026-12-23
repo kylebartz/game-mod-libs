@@ -8,6 +8,8 @@ A marker is how a source says that a line breaks a rule on purpose (docs/standar
 
     // NOLINT(check[,check]) -- reason          (and NOLINTNEXTLINE, NOLINTBEGIN)
     // NOLINTEND(check[,check])                 (no reason: the BEGIN gave it)
+
+where a check is a clang-tidy check (bugprone-...) or a cpplint category (runtime/int):
     // std-exception: <name> -- reason          (<name>: a page of the standards)
     // std-exception: <name> until #N -- reason (an exception that ends when issue N closes)
 
@@ -25,11 +27,11 @@ there with their own configuration. Standard library only, Python 3.11 or later.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
+from pathlib import Path
 import re
 import sys
 import tomllib
-from dataclasses import dataclass
-from pathlib import Path
 
 # clang-tidy's modules, for a std-exception that names a check rather than a page (when the
 # configuration allows it): https://clang.llvm.org/extra/clang-tidy/checks/list.html
@@ -61,7 +63,7 @@ CLANG_TIDY_MODULES = (
     "zircon",
 )
 
-CHECKS = r"[A-Za-z0-9*.,_-]+"
+CHECKS = r"[A-Za-z0-9*.,_/-]+"  # clang-tidy checks, and cpplint categories (runtime/int)
 REASON = r" -- [^*\s]"
 NOLINT = re.compile(r"NOLINT(NEXTLINE|BEGIN|END)?\b(\((" + CHECKS + r")\))?(" + REASON + ")?")
 STD_EXCEPTION = re.compile(
@@ -104,13 +106,13 @@ def load_config(root: Path, file: Path) -> Config:
     with file.open("rb") as f:
         data = tomllib.load(f)
 
-    sources = data["sources"]
+    source_settings = data["sources"]
     exceptions = data["std-exception"]
     pages = exceptions["pages"]
     return Config(
-        folders=tuple(sources["folders"]),
-        suffixes=tuple(sources["suffixes"]),
-        exclude=tuple(sources.get("exclude", [])),
+        folders=tuple(source_settings["folders"]),
+        suffixes=tuple(source_settings["suffixes"]),
+        exclude=tuple(source_settings.get("exclude", [])),
         pages=pages,
         page_names=frozenset(p.stem for p in (root / pages).glob("*.md") if p.stem != "README"),
         exceptions_page=f'{pages}/README.md, "Exceptions"',

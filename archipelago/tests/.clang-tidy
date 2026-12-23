@@ -1,4 +1,5 @@
-# The test programs print their report (printf, so the vararg check is off here for good). The root
+# The test programs print their report with printf, which Google's guide allows (the Core
+# Guidelines' vararg check, which bans it, yields to Google: docs/standards/style.md). The root
 # configuration's banned list without console output; keep the rest in step. A sleep is banned as
 # there (testing.md: wait on the condition), and the few that are a frame or the pacing under test
 # carry a NOLINT that says so.
@@ -12,7 +13,7 @@ Checks: >-
 # The library headers are checked with the library's sources.
 HeaderFilterRegex: ".*/archipelago/tests/.*"
 CheckOptions:
-  # The tests' worst function: smoke.cpp's main, the smoke test's script; lowered as it is split,
+  # The tests' worst function: smoke.cc's main, the smoke test's script; lowered as it is split,
   # never raised.
   readability-function-cognitive-complexity.Threshold: 198
-  bugprone-unsafe-functions.CustomFunctions: "^::Sleep$,a wait on the condition (run_until or fake::wait_until),is banned in tests, which wait on the condition (docs/standards/testing.md);^::std::this_thread::sleep_(for|until)$,a wait on the condition (run_until or fake::wait_until),is banned in tests, which wait on the condition (docs/standards/testing.md);^::(CreateThread|_beginthreadex)$,a std::thread its owner joins,threads are owned and joined (docs/standards/threads.md);^::std::thread::detach$,a join in the owner,no detached threads (docs/standards/threads.md)"
+  bugprone-unsafe-functions.CustomFunctions: "^::Sleep$,a wait on the condition (RunUntil or fake::WaitUntil),is banned in tests, which wait on the condition (docs/standards/testing.md);^::std::this_thread::sleep_(for|until)$,a wait on the condition (RunUntil or fake::WaitUntil),is banned in tests, which wait on the condition (docs/standards/testing.md);^::(CreateThread|_beginthreadex)$,a std::thread its owner joins,threads are owned and joined (docs/standards/threads.md);^::std::thread::detach$,a join in the owner,no detached threads (docs/standards/threads.md)"

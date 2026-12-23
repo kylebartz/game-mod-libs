@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(game-mod-libs VERSION 0.2.0 LANGUAGES C CXX)
+project(game-mod-libs VERSION 0.3.0 LANGUAGES C CXX)
 
 if(PROJECT_IS_TOP_LEVEL AND CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "Build in a folder of its own: cmake --preset <name> (README, \"Building\")")
@@ -37,7 +37,7 @@ endif()
 #   lld-link needs an absolute base for relative paths; /pdbsourcepath gives a fixed one.
 # Types in anonymous namespaces (lambdas in their functions too) still differ by folder: clang-cl
 # names them after a hash of the source file's absolute path. Code that must be reproducible keeps
-# its types in named namespaces (see hot-reload/host/host.cpp). The examples and tests don't.
+# its types in named namespaces (see hot-reload/host/host.cc). The examples and tests don't.
 if(MSVC)
   add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/Brepro>)
   add_link_options(/Brepro "/PDBALTPATH:%_PDB%")

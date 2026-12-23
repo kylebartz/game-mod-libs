@@ -1,11 +1,10 @@
-import sys
+"""Tests for structure.py, the structure check (task structure)."""
+
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import structure  # noqa: E402
+import structure
 
 CONFIG = """
 registry = "checks.yaml"
@@ -88,7 +87,9 @@ FILES = {
     "Taskfile.yaml": TASKFILE,
     "CLAUDE.md": "@AGENTS.md\n",
     "AGENTS.md": "# Guide\n\n<!-- begin rules table -->\n<!-- end rules table -->\n",
-    "docs/standards/README.md": "# Standards\n\n<!-- begin checks table -->\n<!-- end checks table -->\n",
+    "docs/standards/README.md": (
+        "# Standards\n\n<!-- begin checks table -->\n<!-- end checks table -->\n"
+    ),
     "docs/standards/threads.md": PAGE,
     ".clang-format": "",
     "tests/main.cpp": "",
@@ -107,6 +108,8 @@ def never_asked(repository: str, issue: int) -> str | None:
 
 
 class Repository:
+    """A repository in a temporary folder: FILES with the test's changes."""
+
     def __init__(self, test: unittest.TestCase, changes: dict[str, str] | None = None):
         folder = tempfile.TemporaryDirectory()
         test.addCleanup(folder.cleanup)
@@ -128,6 +131,7 @@ class Repository:
 
 
 def open_issues(repository: str, issue: int) -> str | None:
+    del repository, issue  # Unused: every issue is open.
     return "open"
 
 
@@ -144,7 +148,9 @@ class RegistryTest(unittest.TestCase):
 
     def test_refuses_what_it_does_not_read(self):
         bad = {
-            "unknown key": "- name: a\n  rule: b\n  verify: c\n  implementation: [d]\n  colour: e\n",
+            "unknown key": (
+                "- name: a\n  rule: b\n  verify: c\n  implementation: [d]\n  colour: e\n"
+            ),
             "missing key": "- name: a\n  rule: b\n  verify: c\n",
             "quoted": '- name: "a"\n  rule: b\n  verify: c\n  implementation: [d]\n',
             "colon": "- name: a\n  rule: b: c\n  verify: c\n  implementation: [d]\n",
@@ -176,7 +182,8 @@ class TablesTest(unittest.TestCase):
 
         readme = (repo.root / "docs/standards/README.md").read_text()
         self.assertIn(
-            "| The tests | every tier ([threads](threads.md)) | `tests`, `tests/main.cpp` | `task test` |",
+            "| The tests | every tier ([threads](threads.md)) | `tests`, `tests/main.cpp`"
+            " | `task test` |",
             readme,
         )
 

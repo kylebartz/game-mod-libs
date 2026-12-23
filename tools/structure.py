@@ -34,8 +34,12 @@ Python 3.11 or later.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+from dataclasses import dataclass
+from dataclasses import field
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import subprocess
@@ -43,9 +47,6 @@ import sys
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from pathlib import Path
 
 ENTRY_KEYS = ("name", "rule", "verify", "implementation", "pages", "review", "read-when")
 REQUIRED_KEYS = ("name", "rule", "verify", "implementation")
@@ -80,6 +81,8 @@ class Forbidden:
 
 @dataclass(frozen=True)
 class Config:
+    """The repository's settings (tools/structure.toml)."""
+
     registry: str
     pages: str
     page_sections: tuple[str, ...]
@@ -123,17 +126,17 @@ def load_config(file: Path) -> Config:
     with file.open("rb") as f:
         data = tomllib.load(f)
 
-    tables = data["tables"]
+    table_settings = data["tables"]
     until = data.get("until", {})
     return Config(
         registry=data["registry"],
         pages=data["pages"]["folder"],
         page_sections=tuple(data["pages"].get("sections", [])),
         taskfile=data["taskfile"],
-        rules_table=tables["rules"],
-        checks_table=tables["checks"],
-        generate_command=tables["command"],
-        max_rows=tables.get("max-rows", 30),
+        rules_table=table_settings["rules"],
+        checks_table=table_settings["checks"],
+        generate_command=table_settings["command"],
+        max_rows=table_settings.get("max-rows", 30),
         shim=data["shim"],
         citations=tuple(data.get("citations", {}).get("folders", [])),
         citation_skip=tuple(data.get("citations", {}).get("skip", [])),
@@ -190,7 +193,7 @@ def parse_registry(text: str) -> list[Entry]:
         key, pending, key_line = m.group(2), (m.group(3) or "").strip(), number
         if key not in ENTRY_KEYS:
             raise RegistryError(
-                f"line {number}: unknown key {key} (one of {', '.join(ENTRY_KEYS)})"
+                f"line {number}: unknown key {key} (one of " + ", ".join(ENTRY_KEYS) + ")"
             )
         if key in entries[-1].values:
             raise RegistryError(f"line {number}: {key} given twice")
@@ -199,7 +202,7 @@ def parse_registry(text: str) -> list[Entry]:
     for entry in entries:
         missing = [k for k in REQUIRED_KEYS if not entry.values.get(k)]
         if missing:
-            raise RegistryError(f"line {entry.line}: the entry lacks {', '.join(missing)}")
+            raise RegistryError(f"line {entry.line}: the entry lacks " + ", ".join(missing))
         for k in entry.values:
             if k not in LIST_KEYS and isinstance(entry.values[k], list):
                 raise RegistryError(f"line {entry.line}: {k} is one value, not a list")
@@ -235,7 +238,8 @@ def read_pages(root: Path, config: Config) -> tuple[list[Page], list[Problem]]:
 
         missing = [k for k in ("rule", "read-when") if not values.get(k)]
         if missing:
-            problems.append(Problem(relative, 1, f"no {' or '.join(missing)} in its frontmatter"))
+            absent = " or ".join(missing)
+            problems.append(Problem(relative, 1, f"no {absent} in its frontmatter"))
         for section in config.page_sections:
             if f"\n## {section}\n" not in text:
                 problems.append(Problem(relative, None, f"no '## {section}' section"))
@@ -254,7 +258,8 @@ def cell(text: str) -> str:
 def link(target: str, table_file: str, text: str | None = None) -> str:
     path, _, anchor = target.partition("#")
     relative = os.path.relpath(path, os.path.dirname(table_file) or ".").replace(os.sep, "/")
-    return f"[{text or Path(path).stem}]({relative}{'#' + anchor if anchor else ''})"
+    fragment = "#" + anchor if anchor else ""
+    return f"[{text or Path(path).stem}]({relative}{fragment})"
 
 
 def in_sentence(name: str) -> str:
@@ -262,28 +267,28 @@ def in_sentence(name: str) -> str:
 
 
 def enforcement(entry: Entry) -> str:
-    return f"{in_sentence(entry.text('name'))} (`{entry.text('verify')}`)"
+    name, verify = entry.text("name"), entry.text("verify")
+    return f"{in_sentence(name)} (`{verify}`)"
 
 
 def rules_rows(pages: list[Page], entries: list[Entry], config: Config) -> list[str]:
-    table = config.rules_table
+    table_file = config.rules_table
     rows = []
     for page in pages:
         holders = [enforcement(e) for e in entries if page.name in e.items("pages")]
-        rule = f"{page.rule.rstrip('.')} ({link(page.path, table)})"
-        rows.append(
-            f"| {cell(rule)} | {cell(page.read_when)} | {cell('; '.join(['review', *holders]))} |"
-        )
+        rule = page.rule.rstrip(".") + f" ({link(page.path, table_file)})"
+        enforced = "; ".join(["review", *holders])
+        rows.append(f"| {cell(rule)} | {cell(page.read_when)} | {cell(enforced)} |")
 
     for entry in entries:
         if not entry.text("read-when"):
             continue
         enforced = enforcement(entry)
         if entry.text("review"):
-            enforced += f"; review ({link(entry.text('review'), table, entry.text('review'))})"
-        rows.append(
-            f"| {cell(entry.text('rule'))} | {cell(entry.text('read-when'))} | {cell(enforced)} |"
-        )
+            review = entry.text("review")
+            enforced += f"; review ({link(review, table_file, review)})"
+        rule, read_when = entry.text("rule"), entry.text("read-when")
+        rows.append(f"| {cell(rule)} | {cell(read_when)} | {cell(enforced)} |")
     return rows
 
 
@@ -297,17 +302,15 @@ def checks_rows(entries: list[Entry], config: Config) -> list[str]:
             )
             rule += f" ({pages})"
         where = ", ".join(f"`{p}`" for p in entry.items("implementation"))
-        rows.append(
-            f"| {cell(entry.text('name'))} | {cell(rule)} | {cell(where)} | `{entry.text('verify')}` |"
-        )
+        name, verify = entry.text("name"), entry.text("verify")
+        rows.append(f"| {cell(name)} | {cell(rule)} | {cell(where)} | `{verify}` |")
     return rows
 
 
 def table(kind: str, header: str, rows: list[str], config: Config) -> list[str]:
     columns = header.count("|") - 1
     return [
-        f"<!-- begin {kind} table: generated by {config.generate_command} from {config.registry} "
-        f"and {config.pages}; don't edit -->",
+        f"<!-- begin {kind} table: {config.generate_command} writes it -->",
         header,
         "|" + "---|" * columns,
         *rows,
@@ -480,7 +483,7 @@ def check_registry(root: Path, config: Config, pages: list[Page]) -> list[Proble
                     Problem(
                         file,
                         entry.line,
-                        f"{name}: no such task in {config.taskfile}: {entry.text('verify')}",
+                        f"{name}: no such task in {config.taskfile}: " + entry.text("verify"),
                     )
                 )
         elif not (root / words[0]).exists():
@@ -501,7 +504,7 @@ def check_registry(root: Path, config: Config, pages: list[Page]) -> list[Proble
         if entry.text("review") and not resolves(root, root, entry.text("review")):
             problems.append(
                 Problem(
-                    file, entry.line, f"{name}: no such review document: {entry.text('review')}"
+                    file, entry.line, f"{name}: no such review document: " + entry.text("review")
                 )
             )
     return problems
@@ -629,7 +632,8 @@ def check_until(
                 Problem(
                     file,
                     line,
-                    f"waits on #{issue}, which is closed: end the exception or the debt, or name the issue that holds it now",
+                    f"waits on #{issue}, which is closed: end the exception or the debt, or name"
+                    " the issue that holds it now",
                 )
             )
     return problems
@@ -664,7 +668,8 @@ def check(
             problems += check_until(references, config, state)
         except Offline as e:
             notices.append(
-                f"notice: GitHub is out of reach ({e}): {len(references)} reference(s) to issues not checked"
+                f"notice: GitHub is out of reach ({e}): {len(references)} reference(s) to issues"
+                " not checked"
             )
     return problems, notices
 

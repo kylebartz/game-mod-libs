@@ -22,15 +22,15 @@ target_link_libraries(my-mod PRIVATE gml::archipelago)
 
 | Target | What |
 |---|---|
-| `gml::archipelago` | the client (`gml/archipelago/client.hpp`): the session and the core, with the correctness rules enforced. What a mod normally uses |
-| `gml::archipelago-session` | just the protocol (`gml/archipelago/session.hpp`): one connection on its own thread, server packets as events to pull, plain send calls |
-| `gml::archipelago-core` | just the check log, item and cache logic (`check_log.hpp`, `items.hpp`, `item_list_cache.hpp`, `location_cache.hpp`), no network, no threads, no dependencies |
+| `gml::archipelago` | the client (`gml/archipelago/client.h`): the session and the core, with the correctness rules enforced. What a mod normally uses |
+| `gml::archipelago-session` | just the protocol (`gml/archipelago/session.h`): one connection on its own thread, server packets as events to pull, plain send calls |
+| `gml::archipelago-core` | just the check log, item and cache logic (`check_log.h`, `items.h`, `item_list_cache.h`, `location_cache.h`), no network, no threads, no dependencies |
 
 All are static libraries; the session's dependencies are built into it. They use the including
 project's `CMAKE_MSVC_RUNTIME_LIBRARY`.
 
 ```cpp
-#include <gml/archipelago/client.hpp>
+#include "gml/archipelago/client.h"
 
 namespace ap = gml::archipelago;
 
@@ -40,42 +40,42 @@ config.mod_version = "0.3.0";
 config.check_log_dir = save_dir / "archipelago";
 ap::Client client(config);
 
-// a new game: ap::SaveBinding::create(), stored in the save from the start
-client.load_save(binding_from_save);
+// a new game: ap::SaveBinding::Create(), stored in the save from the start
+client.LoadSave(binding_from_save);
 // when the game is ready to connect (before or after loading a save); reconnects by itself
-client.connect("archipelago.gg:38281", "Player");
+client.Connect("archipelago.gg:38281", "Player");
 
 // every frame, on the game thread:
-for (auto& event : client.poll()) {
-  // show it in the game's own words; answer event::BindProposed with client.confirm_bind() or
-  // client.decline_bind(); render event::PrintJSON parts as the game likes
+for (auto& event : client.Poll()) {
+  // show it in the game's own words; answer event::BindProposed with client.ConfirmBind() or
+  // client.DeclineBind(); render event::PrintJSON parts as the game likes
 }
 if (game_can_take_items) {
-  auto batch = client.pending_items(64);   // a budget per frame
+  auto batch = client.PendingItems(64);   // a budget per frame
   for (const auto& item : batch.items) {
-    if (batch.mode == ap::ItemBatch::Mode::Found) {
-      give(item.item);                     // an own-world item, granted at pickup
-      client.mark_found(item.location);
-    } else if (give(item.item)) {
-      client.mark_applied(item.index);
+    if (batch.mode == ap::ItemBatch::Mode::kFound) {
+      Give(item.item);                     // an own-world item, granted at pickup
+      client.MarkFound(item.location);
+    } else if (Give(item.item)) {
+      client.MarkApplied(item.index);
     } else {
-      client.mark_held(item.index, ap::HoldKind::Temporary, "inventory full");
+      client.MarkHeld(item.index, ap::HoldKind::kTemporary, "inventory full");
     }
   }
 }
 // when the player opens a chest:
-client.check(location_id);                 // saved to the check log, then sent
+client.Check(location_id);                 // saved to the check log, then sent
 // ... or, if the game's own pickup gave the player the own-world item already:
-client.check(location_id, ap::OwnItem::AlreadyGiven);
-auto contents = client.lookup(location_id);  // what is there, offline too once connected
+client.Check(location_id, ap::OwnItem::kAlreadyGiven);
+auto contents = client.Lookup(location_id);  // what is there, offline too once connected
 // when a shop opens: let the receivers know where their items are
-client.hint_locations(shop_location_ids);
+client.HintLocations(shop_location_ids);
 // at a safe point, e.g. after the player frees space:
-client.retry_held();
-// on event::ServerRollback: tell the player; optionally offer client.preview_resync(), then
-// client.resync()
+client.RetryHeld();
+// on event::ServerRollback: tell the player; optionally offer client.PreviewResync(), then
+// client.Resync()
 // when the game saves, in the same write as the items' effects:
-save.archipelago = client.binding().encode();
+save.archipelago = client.Binding().Encode();
 ```
 
 ## Testing
@@ -85,7 +85,7 @@ dev shell) builds everything natively and runs the tests under AddressSanitizer 
 UndefinedBehaviorSanitizer, `--preset native-tsan` under ThreadSanitizer.
 
 `gml-archipelago-fake-server-tests` (in CTest too, on Linux and Windows) runs the client against
-a scripted fake server in the same process (`tests/fake_server.hpp`: IXWebSocket's server side,
+a scripted fake server in the same process (`tests/fake_server.h`: IXWebSocket's server side,
 plain `ws://` on 127.0.0.1, an ephemeral port), for what a real server can't be made to do on
 demand: server rollbacks and re-syncs (matched by identity; unavailable without the item list
 cache; waiting for the readiness probe), connections dropped mid-items, between a check and its

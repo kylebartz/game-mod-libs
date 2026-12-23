@@ -1,3 +1,6 @@
+// Copyright 2026 Kyle Bartz
+// SPDX-License-Identifier: MIT
+
 // wswrap's interface (https://github.com/black-sliver/wswrap, the socket layer apclientpp is
 // written against) implemented over IXWebSocket, so apclientpp needs neither websocketpp, asio
 // nor OpenSSL. Found first on the include path, it stands in for the real wswrap.hpp.
@@ -5,11 +8,14 @@
 // Threads: IXWebSocket runs each socket on its own thread, which also answers the server's pings.
 // Its callbacks only queue events here; poll() (called from apclientpp's poll()) hands them to
 // apclientpp on the calling thread, so apclientpp stays single-threaded as it expects.
-#pragma once
-
-// NOLINTNEXTLINE(bugprone-reserved-identifier,readability-identifier-naming) -- apclientpp tests it
+// The guard is wswrap's own name, which apclientpp tests to know wswrap is in.
+// NOLINTNEXTLINE(bugprone-reserved-identifier,readability-identifier-naming) -- wswrap's guard
+#ifndef _WSWRAP_HPP
+// NOLINTNEXTLINE(bugprone-reserved-identifier,readability-identifier-naming) -- wswrap's guard
 #define _WSWRAP_HPP
-#define WSWRAP_VERSION 10300  // the wswrap API this matches: wss, cert store, error text
+// The wswrap API this matches (wss, cert store, error text), which apclientpp tests.
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- apclientpp reads it in #if
+#define WSWRAP_VERSION 10300
 
 #include <deque>
 #include <functional>
@@ -19,42 +25,53 @@
 #include <string>
 #include <utility>
 
-#include <ixwebsocket/IXNetSystem.h>
-#include <ixwebsocket/IXWebSocket.h>
+#include "ixwebsocket/IXNetSystem.h"
+#include "ixwebsocket/IXWebSocket.h"
 
 namespace wswrap {
 
-// Called (from IXWebSocket's thread) whenever an event is queued, so the thread that polls can
-// wake up. Per thread: the polling thread sets it before it creates a socket (it is copied at
-// construction), so several clients each wake their own thread.
-inline std::function<void()>& wakeup_hook() {
-  thread_local std::function<void()> hook;
-  return hook;
-}
+// What a socket tells the thread that polls it, besides apclientpp's handlers. Per thread: the
+// polling thread sets CurrentObserver() before it creates a socket (the socket keeps it), so
+// several clients each hear from their own sockets.
+class Observer {
+ public:
+  // From IXWebSocket's thread, whenever an event is queued, so the polling thread can wake up.
+  virtual void Wakeup() = 0;
+  // On the polling thread when a socket opens: what the server agreed to, its
+  // Sec-WebSocket-Extensions header (e.g. "permessage-deflate; client_max_window_bits=11").
+  virtual void Opened(const std::string& extensions) = 0;
+  // On the polling thread, about each message before apclientpp sees it: false drops it.
+  virtual bool Accept(const std::string& message) = 0;
 
-// Told (on the polling thread) what the server agreed to when a socket opens: its
-// Sec-WebSocket-Extensions header, e.g. "permessage-deflate; client_max_window_bits=11".
-inline std::function<void(const std::string&)>& open_info_hook() {
-  thread_local std::function<void(const std::string&)> hook;
-  return hook;
-}
+  virtual ~Observer() = default;
 
-// Asked (on the polling thread) about each message before apclientpp sees it: false drops the
-// message.
-inline std::function<bool(const std::string&)>& message_check_hook() {
-  thread_local std::function<bool(const std::string&)> hook;
-  return hook;
+ protected:
+  Observer() = default;
+  Observer(const Observer&) = default;
+  Observer& operator=(const Observer&) = default;
+  Observer(Observer&&) = default;
+  Observer& operator=(Observer&&) = default;
+};
+
+inline Observer*& CurrentObserver() {
+  // NOLINTNEXTLINE(misc-const-correctness) -- set through the reference this returns
+  thread_local Observer* observer = nullptr;
+  return observer;
 }
 
 class WS final {
  public:
-  // NOLINTBEGIN(readability-identifier-naming) -- wswrap's interface: apclientpp uses these names
+  // wswrap's interface, by its names: apclientpp uses them.
+  // NOLINTNEXTLINE(readability-identifier-naming) -- wswrap's name, which apclientpp uses
   using onopen_handler = std::function<void(void)>;
+  // NOLINTNEXTLINE(readability-identifier-naming) -- wswrap's name, which apclientpp uses
   using onclose_handler = std::function<void(void)>;
+  // NOLINTNEXTLINE(readability-identifier-naming) -- wswrap's name, which apclientpp uses
   using onerror_handler = std::function<void(void)>;
+  // NOLINTNEXTLINE(readability-identifier-naming) -- wswrap's name, which apclientpp uses
   using onerror_ex_handler = std::function<void(const std::string&)>;
+  // NOLINTNEXTLINE(readability-identifier-naming) -- wswrap's name, which apclientpp uses
   using onmessage_handler = std::function<void(const std::string&)>;
-  // NOLINTEND(readability-identifier-naming)
 
   // cert_store: a PEM bundle path, "SYSTEM" (the Windows root store), or "NONE" (no checks).
   WS(const std::string& uri, onopen_handler hopen, onclose_handler hclose,
@@ -64,11 +81,9 @@ class WS final {
         hopen_(std::move(hopen)),
         hclose_(std::move(hclose)),
         hmessage_(std::move(hmessage)),
-        herror_(std::move(herror)),
-        open_info_(open_info_hook()),
-        message_check_(message_check_hook()) {
+        herror_(std::move(herror)) {
     ix::initNetSystem();
-    shared_->wakeup = wakeup_hook();
+    shared_->observer = CurrentObserver();
 
     ws_.setUrl(uri);
     ws_.disableAutomaticReconnection();  // apclientpp reconnects (and alternates ws/wss)
@@ -90,21 +105,21 @@ class WS final {
       Event ev;
       switch (msg->type) {
         case ix::WebSocketMessageType::Open:
-          ev.kind = Event::Kind::Open;
+          ev.kind = Event::Kind::kOpen;
           if (auto it = msg->openInfo.headers.find("Sec-WebSocket-Extensions");
               it != msg->openInfo.headers.end()) {
             ev.text = it->second;
           }
           break;
         case ix::WebSocketMessageType::Message:
-          ev.kind = Event::Kind::Message;
+          ev.kind = Event::Kind::kMessage;
           ev.text = msg->str;
           break;
         case ix::WebSocketMessageType::Close:
-          ev.kind = Event::Kind::Close;
+          ev.kind = Event::Kind::kClose;
           break;
         case ix::WebSocketMessageType::Error:
-          ev.kind = Event::Kind::Error;
+          ev.kind = Event::Kind::kError;
           ev.text = msg->errorInfo.reason;
           break;
         default:
@@ -115,7 +130,7 @@ class WS final {
         std::scoped_lock const lock(shared->mutex);
         shared->events.push_back(std::move(ev));
       }
-      if (shared->wakeup) shared->wakeup();
+      if (shared->observer != nullptr) shared->observer->Wakeup();
     });
 
     ws_.start();
@@ -129,19 +144,20 @@ class WS final {
   WS(const WS&) = delete;
   WS& operator=(const WS&) = delete;
 
+  // wswrap's interface, by its names: apclientpp calls them. unsigned long is the type apclientpp
+  // declares for the interval.
+  // NOLINTNEXTLINE(readability-identifier-naming,google-runtime-int,runtime/int) -- apclientpp's
   static unsigned long get_ok_connect_interval() { return 0; }
 
   // apclientpp defines WSWRAP_SEND_EXCEPTIONS: sends throw on failure.
-  void send(const std::string& data) { send_text(data); }
-  void send_text(const std::string& data) {
+  // NOLINTNEXTLINE(readability-identifier-naming) -- wswrap's name, which apclientpp calls
+  void send(const std::string& data) {
     if (!ws_.sendText(data).success) throw std::runtime_error("websocket send failed");
-  }
-  void send_binary(const std::string& data) {
-    if (!ws_.sendBinary(data).success) throw std::runtime_error("websocket send failed");
   }
 
   // Hands queued events to the handlers on this thread. Like wswrap, a failed connection
   // reports an error and then a close.
+  // NOLINTNEXTLINE(readability-identifier-naming) -- wswrap's name, which apclientpp calls
   bool poll() {
     std::deque<Event> events;
     {
@@ -152,21 +168,21 @@ class WS final {
     for (auto& ev : events) {
       if (closed_) break;
       switch (ev.kind) {
-        case Event::Kind::Open:
+        case Event::Kind::kOpen:
           open_ = true;
-          if (open_info_) open_info_(ev.text);
+          if (shared_->observer != nullptr) shared_->observer->Opened(ev.text);
           if (hopen_) hopen_();
           break;
-        case Event::Kind::Message:
-          if (message_check_ && !message_check_(ev.text)) break;
+        case Event::Kind::kMessage:
+          if (shared_->observer != nullptr && !shared_->observer->Accept(ev.text)) break;
           if (hmessage_) hmessage_(ev.text);
           break;
-        case Event::Kind::Error:
+        case Event::Kind::kError:
           if (herror_) herror_(ev.text);
-          if (!open_) close();
+          if (!open_) Close();
           break;
-        case Event::Kind::Close:
-          close();
+        case Event::Kind::kClose:
+          Close();
           break;
       }
     }
@@ -174,21 +190,18 @@ class WS final {
     return !events.empty();
   }
 
-  size_t run() { return poll() ? 1 : 0; }
-  void stop() { ws_.close(); }
-
  private:
   struct Event {
-    enum class Kind { Open, Message, Close, Error } kind = Kind::Open;
+    enum class Kind : uint8_t { kOpen, kMessage, kClose, kError } kind = Kind::kOpen;
     std::string text;
   };
   struct Shared {
     std::mutex mutex;
     std::deque<Event> events;
-    std::function<void()> wakeup;
+    Observer* observer = nullptr;  // set before IXWebSocket's thread starts
   };
 
-  void close() {
+  void Close() {
     closed_ = true;
     if (hclose_) hclose_();
   }
@@ -198,11 +211,11 @@ class WS final {
   onclose_handler hclose_;
   onmessage_handler hmessage_;
   onerror_ex_handler herror_;
-  std::function<void(const std::string&)> open_info_;
-  std::function<bool(const std::string&)> message_check_;
   bool open_ = false;
   bool closed_ = false;
   ix::WebSocket ws_;  // last: destroyed (and its thread stopped) first
 };
 
 }  // namespace wswrap
+
+#endif  // _WSWRAP_HPP

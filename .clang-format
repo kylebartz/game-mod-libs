@@ -1,7 +1,8 @@
 # Google style (2-space indents, like the CMake: .gersemirc), 100 columns. Includes are sorted and
-# grouped: the file's own header, then Windows and C headers in the order they need (winsock2.h
-# before windows.h, windows.h before the Win32 headers that use it), the standard library, other
-# libraries (ours by <gml/...> included), and the file's own directory's headers ("...").
+# grouped as Google's guide orders them: the file's own header, then Windows and C headers in the
+# order they need (winsock2.h before windows.h, windows.h before the Win32 headers that use it),
+# the standard library, other libraries' headers ("ixwebsocket/...", "doctest/doctest.h"), and
+# this repository's ("gml/...", named from their include folder or the repository root).
 BasedOnStyle: Google
 ColumnLimit: 100
 DerivePointerAlignment: false
@@ -22,6 +23,9 @@ IncludeCategories:
     Priority: 2
     SortPriority: 4
   - Regex: '^<.*>$'
+    Priority: 3
+    SortPriority: 5
+  - Regex: '^"((doctest|ixwebsocket|nlohmann)/.*|(safetyhook|apclient|wswrap)\.hpp)"$'
     Priority: 3
     SortPriority: 5
   - Regex: '^".*"$'

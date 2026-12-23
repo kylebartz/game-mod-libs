@@ -1,3 +1,21 @@
-# Python in tools/ (`nix fmt` formats it). Same width as the C++ (.clang-format).
+# Python in tools/: ruff formats it (task fmt), sorts its imports as Google's guide groups them
+# (isort's google profile) and checks docstrings against Google's layout (pydocstyle's google
+# convention); pylint with Google's pylintrc (.pylintrc) lints it (task lint-python). Whether a
+# function needs a docstring is left to review, as Google's pylintrc leaves it
+# (missing-function-docstring off): its guide exempts short, obvious functions no other file uses.
+# 100 columns, as the C++ (docs/standards/style.md).
 line-length = 100
 target-version = "py311"
+
+[lint]
+select = ["I", "D"]
+ignore = ["D1"]
+
+[lint.isort]
+force-single-line = true
+force-sort-within-sections = true
+order-by-type = false
+single-line-exclusions = ["typing", "collections.abc"]
+
+[lint.pydocstyle]
+convention = "google"

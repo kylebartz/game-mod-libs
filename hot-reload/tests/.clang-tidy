@@ -1,11 +1,10 @@
-# The test programs print their report (printf, so the vararg check is off here for good), and a
-# fake host's functions are plain C function pointers, which keep what they see in globals. The
-# root configuration's banned list without console output; keep the rest in step. A sleep is banned
-# as in archipelago/tests (testing.md: wait on the condition).
+# The test programs print their report with printf, which Google's guide allows (the Core
+# Guidelines' vararg check, which bans it, yields to Google: docs/standards/style.md). The root
+# configuration's banned list without console output; keep the rest in step. A sleep is banned as
+# in archipelago/tests (testing.md: wait on the condition).
 InheritParentConfig: true
 Checks: >-
-  -cppcoreguidelines-pro-type-vararg,
-  -cppcoreguidelines-avoid-non-const-global-variables
+  -cppcoreguidelines-pro-type-vararg
 # The headers are checked with the host's and the examples' sources.
 HeaderFilterRegex: ".*/hot-reload/tests/.*"
 CheckOptions:

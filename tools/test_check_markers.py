@@ -1,13 +1,13 @@
+"""Tests for check_markers.py, the marker check (task markers)."""
+
+from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import check_markers  # noqa: E402
+import check_markers
 
 SCRIPT = Path(__file__).resolve().parent / "check_markers.py"
 CAST_MESSAGE = "a cast between an address and a pointer: only in src/base/"
@@ -39,6 +39,8 @@ class NolintTest(unittest.TestCase):
         self.assertEqual(check("// NOLINTBEGIN(*-explicit-*) -- why"), [])
         self.assertEqual(check("// NOLINTEND(a-b)"), [])
         self.assertEqual(check("// NOLINT(clang-analyzer-core.NullDereference) -- deliberate"), [])
+        # cpplint's categories have a slash (cpplint reads the same NOLINT).
+        self.assertEqual(check("long x;  // NOLINT(runtime/int) -- the API's type"), [])
 
     def test_without_checks_or_a_reason_fails(self):
         for text in (
@@ -97,15 +99,17 @@ class CommandTest(unittest.TestCase):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(text)
             (root / "markers.toml").write_text(
-                '[sources]\nfolders = ["src"]\nsuffixes = [".cpp"]\nexclude = ["src/third_party/"]\n'
+                '[sources]\nfolders = ["src"]\nsuffixes = [".cpp"]\n'
+                'exclude = ["src/third_party/"]\n'
                 '[std-exception]\npages = "docs/standards"\n'
                 '[[nolint-rule]]\nchecks = "reinterpret-cast"\nallowed = ["src/base/"]\n'
                 'message = "only in src/base/"\n'
             )
             return subprocess.run(
-                [sys.executable, "-I", SCRIPT, root, root / "markers.toml", *extra],
+                [sys.executable, "-E", "-s", SCRIPT, root, root / "markers.toml", *extra],
                 capture_output=True,
                 text=True,
+                check=False,
             )
 
     def test_reports_path_line_and_message_and_exits_1(self):

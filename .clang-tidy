@@ -1,7 +1,9 @@
 # clang-tidy (LLVM 21), run by `task lint` on the cross-strict build's compile database, and by
-# `task verify`. Every disabled check says why. Debt is a check with findings not fixed yet: it is
-# listed with its count and stays off until the change that fixes them turns it on. Never turn a
-# whole group back on in bulk. The rules behind the checks: docs/standards/README.md, "Checks".
+# `task verify`. Every disabled check says why: Google's guide or the tool rules it out, never
+# compatibility. A finding the code can't avoid (a platform's or a dependency's names and types)
+# is marked where it is, with its reason. A check with findings not fixed yet is debt, listed under
+# "Debt" with its count until the change that fixes them turns it on. The
+# rules behind the checks: docs/standards/README.md, "Checks".
 # Adapted from code-vein-ap's; owned here.
 Checks: >-
   -*,
@@ -9,81 +11,41 @@ Checks: >-
   clang-analyzer-*,
   concurrency-*,
   cppcoreguidelines-*,
+  google-*,
   misc-*,
   modernize-*,
   performance-*,
   portability-*,
   readability-*,
-  -bugprone-easily-swappable-parameters,
   -clang-analyzer-optin.core.EnumCastOutOfRange,
-  -clang-analyzer-optin.performance.Padding,
   -cppcoreguidelines-avoid-magic-numbers,
-  -cppcoreguidelines-macro-usage,
-  -cppcoreguidelines-owning-memory,
-  -cppcoreguidelines-pro-bounds-constant-array-index,
-  -misc-use-anonymous-namespace,
   -modernize-use-trailing-return-type,
-  -performance-enum-size,
-  -portability-avoid-pragma-once,
-  -readability-avoid-nested-conditional-operator,
   -readability-braces-around-statements,
   -readability-duplicate-include,
   -readability-function-size,
   -readability-identifier-length,
-  -readability-magic-numbers,
-  -cppcoreguidelines-avoid-c-arrays,
-  -modernize-avoid-c-arrays,
-  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
-  -cppcoreguidelines-pro-type-vararg,
-  -modernize-use-nodiscard
-# Disabled, with the reason:
-# - bugprone-easily-swappable-parameters: flags every (location, item) and (index, kind) pair of
-#   the public API; changing those signatures breaks every consumer for a style.
+  -readability-magic-numbers
+# Disabled, each because Google's guide or the tool itself rules it out:
 # - clang-analyzer-optin.core.EnumCastOutOfRange: reports the MSVC STL's own std::filesystem code,
-#   which combines flag enums with |.
-# - clang-analyzer-optin.performance.Padding: reports the bytes lost to member order in objects a
-#   process has one or two of (Client::Impl); the order follows the meaning.
-# - cppcoreguidelines-avoid-magic-numbers, readability-magic-numbers: the numbers that matter
-#   (protocol values, format versions) are named constants with their source
-#   (docs/standards/comments.md); the rest are test data, sizes and bit masks, where a name says
-#   less than the number.
-# - cppcoreguidelines-macro-usage: the macros are GML_MOD (it defines the exported functions),
-#   mod.h's C constants, the hot-reload tests' EXPECT (it prints the expression and line), and
-#   session.cpp's configuration of apclientpp and its printf redirect; none can be a constexpr
-#   or a function.
-# - cppcoreguidelines-owning-memory: wants gsl::owner; ownership is a unique_ptr, and a C FILE* is
-#   closed by the function it is handed to (text::write_all).
-# - cppcoreguidelines-pro-bounds-constant-array-index: wants gsl::at; std::array's at() or a
-#   checked span covers it without GSL.
-# - misc-use-anonymous-namespace: types in anonymous namespaces carry a hash of the build folder
-#   into the binary (top-level CMakeLists.txt), so the reproducible host can't follow it; `static`
-#   is the reproducible way to give a function internal linkage.
-# - modernize-use-trailing-return-type: a style, not ours (docs/standards/naming.md).
-# - performance-enum-size: the public enums' size is part of the layout consumers compile against;
-#   changing it is an incompatible change for a byte.
-# - portability-avoid-pragma-once: every compiler we build with (MSVC, clang, gcc) supports it.
-# - readability-avoid-nested-conditional-operator: a chained conditional laid out as a table (one
-#   case a line, as clang-format aligns it) reads like a switch that yields a value.
-# - readability-braces-around-statements: Google style (.clang-format) allows a one-line `if`
-#   without braces, and the code uses it for early returns.
+#   which combines flag enums with |; the findings are in the SDK's headers, where no marker goes.
+# - modernize-use-trailing-return-type: Google's guide uses a leading return type unless a
+#   trailing one is required or much clearer.
+# - readability-braces-around-statements: Google's guide allows a one-line `if` without braces;
+#   google-readability-braces-around-statements, on, wants them when the body takes more lines.
 # - readability-duplicate-include: false positives on the MSVC STL's headers under clang-cl.
-# - readability-function-size: no function-length checks (docs/standards/readability.md); the
-#   cognitive complexity limit below is the one size check.
-# - readability-identifier-length: short names in small scopes (i, n, c) read fine; naming is
-#   judged at the call site (docs/standards/naming.md).
+# - readability-function-size: Google's guide sets no hard limit on a function's length
+#   (docs/standards/readability.md); the cognitive complexity limit below is the one size check.
+# - readability-identifier-length: Google's guide judges a name by its scope, so short names in
+#   small scopes (i, n, c) are fine (docs/standards/naming.md).
 #
 # Debt, with the findings counted (last 2026-12-23) and the change that fixes them:
-# - cppcoreguidelines-pro-type-vararg (6: session.cpp 2, mod.hpp 4): session.cpp's are
-#   apclientpp's printf redirect and mod.hpp's its printf style, kept while mods use it
-#   (GML_MOD_FORMAT is the other). Off for good in the tests and hot-reload/examples, which print.
-# - cppcoreguidelines-avoid-c-arrays, modernize-avoid-c-arrays (1), and
-#   cppcoreguidelines-pro-bounds-array-to-pointer-decay (2): the char buffer that session.cpp's
-#   redirect formats into with vsnprintf, with the vararg calls above.
-# - modernize-use-nodiscard (53, the public headers): a consumer that drops a result would get a
-#   new warning, so it comes with the next incompatible change to the public headers (a
-#   project(VERSION) bump); new functions get it in review (docs/standards/errors.md).
+# - cppcoreguidelines-avoid-magic-numbers, readability-magic-numbers (59 in the libraries and
+#   examples, 269 in the tests): the Core Guidelines' ES.45 asks for named constants, and Google's
+#   guide says nothing. The fix names the protocol values, sizes and masks (#25); a test's
+#   literals are its expectations (docs/standards/testing.md), and that change decides how they
+#   are named or listed.
 WarningsAsErrors: "*"
-HeaderFilterRegex: ".*/(hot-reload|archipelago)/(include|src|host|tests|examples)/.*"
+HeaderFilterRegex: ".*/(hot-reload|archipelago)/(include|internal|src|host|tests|examples)/.*"
 SystemHeaders: false
 CheckOptions:
   # Banned functions, with the replacement in the message. The test folders allow console output,
@@ -92,7 +54,7 @@ CheckOptions:
   # The do-while(0) of a statement macro (CHECK) is the idiom, not a loop.
   cppcoreguidelines-avoid-do-while.IgnoreMacros: true
   readability-simplify-boolean-expr.IgnoreMacros: true
-  # mod.h is C, where `using` does not exist.
+  # mod_abi.h is C, where `using` does not exist.
   modernize-use-using.IgnoreExternC: true
   misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
   # Pimpl classes delete copying and don't move: nothing to add.
@@ -104,11 +66,11 @@ CheckOptions:
   # only with exceptions() on, or bad_cast for a locale without its facets; nothing here does any.
   # std::format_error comes only from a format string read at run time: ours are checked when
   # compiled (std::format_string).
-  bugprone-exception-escape.FunctionsThatShouldNotThrow: "DllMain,startup_thread,server_thread,watch_thread,host_log,host_hook,host_unhook,host_state,host_set_command_handler,append_reply,gml_mod_init,gml_mod_shutdown,dispatch"
+  bugprone-exception-escape.FunctionsThatShouldNotThrow: "DllMain,StartupThread,ServerThread,WatchThread,HostLog,HostHook,HostUnhook,HostState,HostSetCommandHandler,AppendReply,gml_mod_init,gml_mod_shutdown,Dispatch"
   bugprone-exception-escape.IgnoredExceptions: "bad_alloc,bad_array_new_length,bad_variant_access,failure,bad_cast,format_error"
   # Windows SDK headers are meant to be reached through windows.h, not included one by one.
   misc-include-cleaner.IgnoreHeaders: ".*/(um|shared|ucrt|crt/include)/.*"
-  # Today's worst function (items.cpp plan_resync); lowered as functions are simplified, never
+  # Today's worst function (items.cc PlanResync); lowered as functions are simplified, never
   # raised. A macro's own branches (CHECK) don't count.
   readability-function-cognitive-complexity.Threshold: 54
   readability-function-cognitive-complexity.IgnoreMacros: true
@@ -122,8 +84,8 @@ CheckOptions:
   readability-identifier-naming.TypedefCase: CamelCase
   readability-identifier-naming.TemplateParameterCase: CamelCase
   readability-identifier-naming.ConceptCase: CamelCase
-  readability-identifier-naming.FunctionCase: lower_case
-  readability-identifier-naming.MethodCase: lower_case
+  readability-identifier-naming.FunctionCase: CamelCase
+  readability-identifier-naming.MethodCase: CamelCase
   readability-identifier-naming.VariableCase: lower_case
   readability-identifier-naming.ParameterCase: lower_case
   readability-identifier-naming.PublicMemberCase: lower_case
@@ -138,10 +100,15 @@ CheckOptions:
   readability-identifier-naming.StaticConstantCase: CamelCase
   readability-identifier-naming.StaticConstantPrefix: k
   readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.EnumConstantPrefix: k
   readability-identifier-naming.ScopedEnumConstantCase: CamelCase
+  readability-identifier-naming.ScopedEnumConstantPrefix: k
   readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
-  # mod.h is C: its types and constants are gml_mod_* and GML_MOD_* (naming.md, "C ABI"); json is
-  # nlohmann's own spelling.
+  # Include guards end in an underscore, as cpplint spells them (HOT_RELOAD_INCLUDE_GML_MOD_H_).
+  readability-identifier-naming.MacroDefinitionIgnoredRegexp: "^(HOT_RELOAD|ARCHIPELAGO)_[A-Z0-9_]+_H_$"
+  # mod_abi.h is C, named in C's convention: its functions, types and constants are gml_mod_* and
+  # GML_MOD_* (docs/standards/style.md, what the guide allows); json is nlohmann's own spelling.
+  readability-identifier-naming.FunctionIgnoredRegexp: "^gml_mod_.*$"
   readability-identifier-naming.StructIgnoredRegexp: "^gml_mod_.*$"
   readability-identifier-naming.TypedefIgnoredRegexp: "^gml_mod_.*$"
   readability-identifier-naming.EnumIgnoredRegexp: "^gml_mod_.*$"

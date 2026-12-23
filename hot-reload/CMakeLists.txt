@@ -2,11 +2,11 @@
 add_library(gml_mod INTERFACE)
 add_library(gml::mod ALIAS gml_mod)
 target_include_directories(gml_mod INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-target_compile_features(gml_mod INTERFACE cxx_std_17)
+target_compile_features(gml_mod INTERFACE cxx_std_20)
 
-# mod.hpp's std::format-style logging (GML_MOD_FORMAT), on every platform.
+# mod.h's logging, on every platform.
 if(GML_BUILD_EXAMPLES)
-  add_executable(gml-mod-log-format-test tests/log_format_test.cpp)
+  add_executable(gml-mod-log-format-test tests/log_format_test.cc)
   target_link_libraries(gml-mod-log-format-test PRIVATE gml_mod gml_options)
   add_test(NAME gml-mod-log-format-test COMMAND gml-mod-log-format-test)
 endif()
@@ -38,10 +38,14 @@ target_compile_features(gml_safetyhook PUBLIC cxx_std_23)
 gml_third_party(gml_safetyhook)
 
 # The host: a DLL any loader can put into a game.
-add_library(gml_hot_reload_host SHARED host/host.cpp host/hooks.cpp)
+add_library(gml_hot_reload_host SHARED host/host.cc host/hooks.cc)
 add_library(gml::hot-reload-host ALIAS gml_hot_reload_host)
 set_target_properties(gml_hot_reload_host PROPERTIES OUTPUT_NAME hot-reload-host)
-target_link_libraries(gml_hot_reload_host PRIVATE gml_mod gml_safetyhook ws2_32 gml_options)
+target_include_directories(gml_hot_reload_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/internal)
+target_link_libraries(
+  gml_hot_reload_host
+  PRIVATE gml_mod gml_safetyhook ws2_32 gml_options gml_library_options
+)
 target_compile_definitions(
   gml_hot_reload_host
   PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE GML_VERSION="${game-mod-libs_VERSION}"
@@ -92,18 +96,19 @@ function(gml_install_hot_reload_host)
 endfunction()
 
 if(GML_BUILD_EXAMPLES)
-  add_executable(fake-game examples/fake-game/main.cpp)
-  target_link_libraries(fake-game PRIVATE gml_options)
+  add_executable(fake-game examples/fake-game/main.cc)
+  target_link_libraries(fake-game PRIVATE gml_options gml_library_options)
 
-  add_executable(gml-hook-test tests/hook_test.cpp host/hooks.cpp)
+  add_executable(gml-hook-test tests/hook_test.cc host/hooks.cc)
+  target_include_directories(gml-hook-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/internal)
   target_link_libraries(gml-hook-test PRIVATE gml_safetyhook gml_options)
   target_compile_definitions(gml-hook-test PRIVATE WIN32_LEAN_AND_MEAN)
   add_test(NAME gml-hook-test COMMAND gml-hook-test)
 
   foreach(bonus 1 2)
     set(target sample-mod-${bonus})
-    add_library(${target} SHARED examples/sample-mod/mod.cpp)
-    target_link_libraries(${target} PRIVATE gml::mod gml_options)
+    add_library(${target} SHARED examples/sample-mod/sample_mod.cc)
+    target_link_libraries(${target} PRIVATE gml::mod gml_options gml_library_options)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN SAMPLE_BONUS=${bonus})
   endforeach()
 

@@ -1,0 +1,26 @@
+// markdownlint for the Google Markdown style guide (docs/standards/style.md), run by
+// task lint-markdown. It only checks: its fixes turned `__init__` outside code into bold. 100
+// columns, as the code; tables, headings and code blocks may run past them, as the guide allows.
+{
+  "config": {
+    "default": true,
+    "MD003": { "style": "atx" },
+    "MD004": { "style": "asterisk" },
+    "MD007": { "indent": 4 },
+    "MD013": { "line_length": 100, "headings": false, "tables": false, "code_blocks": false },
+    "MD024": { "siblings_only": false },
+    "MD029": { "style": "ordered" },
+    "MD030": { "ul_single": 3, "ul_multi": 3, "ol_single": 2, "ol_multi": 2 },
+    "MD035": { "style": "---" },
+    "MD046": { "style": "fenced" },
+    "MD048": { "style": "backtick" },
+    "MD049": { "style": "asterisk" },
+    "MD050": { "style": "asterisk" },
+    // The guide fixes no table layout; the generated tables (task generate) are compact.
+    "MD060": false
+  },
+  // The shared review files (.agents/) are code-vein-ap's copies too and are prompts, not
+  // documents; CLAUDE.md is an import line for Claude Code; the pull request template is the
+  // start of a pull request's body, under GitHub's own title.
+  "ignores": [".agents/**", "build/**", "CLAUDE.md", ".github/PULL_REQUEST_TEMPLATE.md"]
+}

@@ -58,6 +58,18 @@ else() # the native build: gcc or clang
   target_compile_options(gml_options INTERFACE -Wall -Wextra -Wpedantic ${gml_clang_gcc_warnings})
 endif()
 
+# gml_library_options: what the libraries' and examples' own code adds, linked PRIVATE with
+# gml_options: no global whose constructor or destructor runs at load or exit (Google's guide,
+# "Static and Global Variables"). clang's warnings only, which gcc doesn't have. Not the tests':
+# doctest registers each test case through a global.
+add_library(gml_library_options INTERFACE)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  target_compile_options(
+    gml_library_options
+    INTERFACE -Wexit-time-destructors -Wglobal-constructors
+  )
+endif()
+
 # Sanitizers and coverage (GML_SANITIZE, GML_COVERAGE in the top-level CMakeLists.txt), compiled
 # and linked: gml_instrumentation, which our targets get through gml_options and the third-party
 # code built into them gets too, since ThreadSanitizer only sees the synchronisation of code it
