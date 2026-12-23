@@ -57,6 +57,9 @@ has its own rules in its `AGENTS.md` ([hot-reload](hot-reload/AGENTS.md),
 when" applies. A justified exception is marked `// std-exception: <page> -- <reason>`; a `NOLINT`
 names its check and a reason (`task markers` checks both).
 
+Review of a change against the standards: [docs/REVIEW.md](docs/REVIEW.md); run it with the
+`run-review` skill (`.agents/skills/run-review/SKILL.md`) before pushing.
+
 | Rule | Read when | Enforced by |
 |---|---|---|
 | A function reads at one level, in paragraphs with a blank line between steps; every layer, type and file pays for itself ([readability](docs/standards/readability.md)) | writing or splitting a function, adding a type, file or target | review; cognitive complexity: clang-tidy |

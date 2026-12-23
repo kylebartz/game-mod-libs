@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Standards review findings",
+  "description": "What a standards review of one change found (docs/REVIEW.md, \"Findings\").",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["base", "head", "summary", "findings"],
+  "properties": {
+    "base": {
+      "type": "string",
+      "description": "The base revision the change was reviewed against (a commit id)."
+    },
+    "head": {
+      "type": "string",
+      "description": "The head revision reviewed (a commit id, or \"working tree\")."
+    },
+    "summary": {
+      "type": "string",
+      "description": "One or two sentences: what the change does and the review's outcome."
+    },
+    "findings": {
+      "type": "array",
+      "description": "Empty when the review found nothing.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cites", "path", "line", "problem", "fix", "disposition"],
+        "properties": {
+          "cites": {
+            "type": "string",
+            "description": "The page or check broken, by its path from the repository root (docs/standards/threads.md, .clang-tidy, docs/REVIEW.md for a missing input)."
+          },
+          "path": {
+            "type": ["string", "null"],
+            "description": "The file, from the repository root; null when the finding is about the change as a whole (a missing input)."
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "The line in the head revision; null for a whole file or the change as a whole."
+          },
+          "problem": {
+            "type": "string",
+            "description": "What is wrong, in a sentence."
+          },
+          "fix": {
+            "type": "string",
+            "description": "What to change, concretely enough to act on."
+          },
+          "disposition": {
+            "enum": ["fix-before-merge", "follow-up-issue", "not-a-defect"],
+            "description": "fix-before-merge: a defect in this change; follow-up-issue: real, but outside its why; not-a-defect: looked like one and isn't."
+          }
+        }
+      }
+    }
+  }
+}
