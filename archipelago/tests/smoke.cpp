@@ -378,6 +378,7 @@ int main(int argc, char** argv) {
 
     if (args.until_confirmed && confirmed_ours) break;
     if (args.until_resolved && resolved) break;
+    // NOLINTNEXTLINE(bugprone-unsafe-functions) -- the stand-in game's frame, at 60 a second
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
   }
 

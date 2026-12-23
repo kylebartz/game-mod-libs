@@ -86,8 +86,8 @@ WarningsAsErrors: "*"
 HeaderFilterRegex: ".*/(hot-reload|archipelago)/(include|src|host|tests|examples)/.*"
 SystemHeaders: false
 CheckOptions:
-  # Banned functions, with the replacement in the message. archipelago/tests and hot-reload/examples
-  # allow console output and sleeps; keep their copies (and hot-reload/tests') of the rest in step.
+  # Banned functions, with the replacement in the message. The test folders allow console output,
+  # and hot-reload/examples sleeps too (a fake game's frame); keep their copies of the rest in step.
   bugprone-unsafe-functions.CustomFunctions: "^::(std::)?(printf|vprintf|fprintf|vfprintf|puts|putchar)$,an event::Log or the host log,neither library writes to stdout or stderr (docs/standards/errors.md);^::Sleep$,a condition_variable wait with a timeout,a sleep is only for pacing and says so (docs/standards/threads.md);^::std::this_thread::sleep_(for|until)$,a condition_variable wait with a timeout,a sleep is only for pacing and says so (docs/standards/threads.md);^::(CreateThread|_beginthreadex)$,a std::thread its owner joins,threads are owned and joined (docs/standards/threads.md);^::std::thread::detach$,a join in the owner,no detached threads (docs/standards/threads.md)"
   # The do-while(0) of a statement macro (CHECK) is the idiom, not a loop.
   cppcoreguidelines-avoid-do-while.IgnoreMacros: true

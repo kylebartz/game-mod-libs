@@ -153,6 +153,7 @@ struct Game {
       frame();
       if (pred()) return true;
       if (std::chrono::steady_clock::now() >= end) return false;
+      // NOLINTNEXTLINE(bugprone-unsafe-functions) -- a game's frame: nothing to block on
       std::this_thread::sleep_for(2ms);
     }
   }
@@ -848,25 +849,28 @@ TEST_CASE("fake_sends_while_the_connection_drops") {
 
   for (int round = 0; round < 4; ++round) {
     CHECK(fake::wait_until([&] { return session.state() == ap::ConnectionState::Connected; }));
+    auto said = server.count("Say");
     std::atomic<bool> stop{false};
     std::thread spam([&] {
       for (int64_t k = 0; !stop; ++k) {
-        if (k % 64 == 0) std::this_thread::sleep_for(100us);  // bursts, not an endless queue
+        // NOLINTNEXTLINE(bugprone-unsafe-functions) -- the pacing under test: bursts
+        if (k % 64 == 0) std::this_thread::sleep_for(100us);
         session.location_checks({1001 + (k % 400)});
         session.say("hello");
         session.get({"key"});
       }
     });
 
-    std::this_thread::sleep_for(20ms);
+    CHECK(fake::wait_until([&] { return server.count("Say") > said + 64; }));
     server.drop();
-    std::this_thread::sleep_for(50ms);
+    CHECK(fake::wait_until([&] { return session.state() != ap::ConnectionState::Connected; }));
     stop = true;
     spam.join();
     session.poll();
   }
 
   CHECK(fake::wait_until([&] { return session.state() == ap::ConnectionState::Connected; }));
+  CHECK(server.connections() == 5);  // each round's drop met by a new connection
   session.location_checks({1001});
   CHECK(fake::wait_until(
       [&] { return server.with_room([](fake::Room& r) { return r.checked.count(1001) == 1; }); }));
@@ -1253,17 +1257,11 @@ TEST_CASE("fake_connected_and_items_in_separate_messages") {
   auto save = bound_save(server, dir.path);
   server.give({from_other(2100, 900), from_other(2101, 901)});
 
-  std::thread later;
   server.set_hook([&](fake::Conn& c, const json& command) {
     if (command.value("cmd", "") != "Connect") return false;
     auto list = server.with_room([](fake::Room& r) { return std::exchange(r.items, {}); });
     server.answer(c, command);  // Connected alone: the room's list is empty for a moment
     server.with_room([&](fake::Room& r) { r.items = list; });
-    later = std::thread([&server] {
-      std::this_thread::sleep_for(300ms);
-      server.send(
-          json::array({server.with_room([&](fake::Room&) { return server.received_items(0); })}));
-    });
     return true;
   });
 
@@ -1271,10 +1269,11 @@ TEST_CASE("fake_connected_and_items_in_separate_messages") {
   g.client.load_save(save);
   g.client.connect(server.url(), "Player");
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollback>() == 1; }));
+  server.send(
+      json::array({server.with_room([&](fake::Room&) { return server.received_items(0); })}));
   CHECK(g.run_until([&] { return g.count<ap::event::ServerRollbackResolved>() == 1; }));
   CHECK(g.run_until([&] { return g.client.binding().applied_count == 7; }));
 
-  if (later.joinable()) later.join();
   g.run_for(200ms);
   CHECK((g.applied.size() == 2 && g.applied.contains(5) && g.applied.contains(6)));
   CHECK(g.count<ap::event::ServerRollback>() == 1);

@@ -111,7 +111,7 @@ class Server {
 
   // Every command clients sent, in order, with "conn" (its connection's number) added.
   std::vector<json> commands(const std::string& cmd = {}) const;
-  size_t count(const std::string& cmd) const { return commands(cmd).size(); }
+  size_t count(const std::string& cmd) const;
   int connections() const;  // opened so far
   int open_connections() const;
 

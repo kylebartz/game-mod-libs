@@ -50,8 +50,10 @@ The rules:
   behaves like it (the fake server speaks the protocol over a real socket). A mock that checks
   calls is the last resort.
 - **No wall-clock waits.** Wait on the condition with a timeout that only fires on failure
-  (`run_until`). A fixed wait (`run_for`) is only for showing that something does *not* happen,
-  after the test has synchronised on something that did.
+  (`run_until`, `fake::wait_until`). A fixed wait (`run_for`) is only for showing that something
+  does *not* happen, after the test has synchronised on something that did. clang-tidy bans
+  sleeps in the test folders; the few that are a frame (a game polling the client) or the pacing
+  under test carry a `NOLINT(bugprone-unsafe-functions)` that says which.
 - **Test names say the behaviour** (`fake_bound_save_of_another_seed_is_refused`), so a failure
   in CI reads as the broken rule.
 

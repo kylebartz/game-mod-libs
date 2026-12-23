@@ -1,5 +1,6 @@
 #include "fake_server.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -179,6 +180,7 @@ void Server::start() {
   if (server_) return;
   for (int attempt = 0; attempt < 50; ++attempt) {
     if (listen()) return;
+    // NOLINTNEXTLINE(bugprone-unsafe-functions) -- the OS frees the port when it likes
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
   throw std::runtime_error("fake server: can't listen again on port " + std::to_string(port_));
@@ -191,6 +193,12 @@ std::vector<json> Server::commands(const std::string& cmd) const {
     if (cmd.empty() || c.value("cmd", std::string()) == cmd) out.push_back(c);
   }
   return out;
+}
+
+size_t Server::count(const std::string& cmd) const {
+  std::scoped_lock const lock(m_);
+  return static_cast<size_t>(std::ranges::count_if(
+      log_, [&](const json& c) { return c.value("cmd", std::string()) == cmd; }));
 }
 
 int Server::connections() const {
@@ -398,6 +406,7 @@ bool wait_until(const std::function<bool()>& pred, std::chrono::milliseconds tim
   auto end = std::chrono::steady_clock::now() + timeout;
   while (!pred()) {
     if (std::chrono::steady_clock::now() >= end) return false;
+    // NOLINTNEXTLINE(bugprone-unsafe-functions) -- the poll: its predicates signal nothing
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   return true;
