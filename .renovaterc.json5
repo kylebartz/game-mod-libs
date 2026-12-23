@@ -1,0 +1,34 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  // Self-hosted: .github/workflows/renovate.yaml runs Renovate with the maintainer's GitHub App.
+  // The presets in .renovate/ are this repository's own, not extended from another repository.
+  extends: [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":dependencyDashboard",
+    ":disableRateLimiting",
+    ":timezone(America/Los_Angeles)",
+    "local>kylebartz/game-mod-libs//.renovate/customManagers.json5",
+    "local>kylebartz/game-mod-libs//.renovate/labels.json5",
+    "local>kylebartz/game-mod-libs//.renovate/packageRules.json5",
+  ],
+  dependencyDashboard: {
+    title: "Renovate Dashboard 🤖",
+  },
+  suppressNotifications: ["prEditedNotification", "prIgnoreNotification"],
+  // Nothing merges by itself until the maintainer decides otherwise: every update is a pull
+  // request that CI's `task verify` checks.
+  automerge: false,
+  // Past tense, like the history: "Updated dependency madler/zlib to v1.4".
+  commitMessageAction: "Updated",
+  nix: {
+    enabled: true,
+  },
+  // flake.lock (the dev shells' nixpkgs): refreshed in one pull request on Renovate's weekly
+  // lock file schedule.
+  lockFileMaintenance: {
+    enabled: true,
+    commitMessageAction: "Refreshed",
+    commitMessageTopic: "flake.lock",
+  },
+}

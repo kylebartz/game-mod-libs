@@ -1,0 +1,30 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  packageRules: [
+    {
+      description: [
+        "CMake downloads: Renovate can't compute an archive's hash, so after it changes a URL,",
+        ".renovate/refresh-url-hashes.sh downloads it and writes its SHA256 into URL_HASH.",
+        "The workflow allows exactly this command (RENOVATE_ALLOWED_COMMANDS).",
+      ],
+      matchManagers: ["custom.regex"],
+      postUpgradeTasks: {
+        commands: ["bash .renovate/refresh-url-hashes.sh"],
+        fileFilters: ["**/CMakeLists.txt", "**/*.cmake"],
+        executionMode: "branch",
+      },
+    },
+    {
+      description: ["apclientpp tags its versions but publishes no GitHub releases."],
+      matchPackageNames: ["black-sliver/apclientpp"],
+      overrideDatasource: "github-tags",
+    },
+    {
+      description: [
+        "Mbed TLS: stay on the 3.6 LTS line. 4.x is a new major; moving to it is its own change.",
+      ],
+      matchPackageNames: ["Mbed-TLS/mbedtls"],
+      allowedVersions: "<4.0.0",
+    },
+  ],
+}

@@ -55,6 +55,9 @@ A check belongs in a task that `verify` runs, never only in the CI workflow.
 - **Never ship the hot-reload host**: it is a development tool with an unauthenticated port.
   Nothing here may make a release depend on it.
 - Every downloaded dependency is pinned with a hash, and listed with its license in its
-  library's README.
+  library's README. Self-hosted Renovate (`.renovaterc.json5`, `.renovate/`, the `Renovate`
+  workflow) opens update pull requests for them, the actions and `flake.lock`; nothing merges by
+  itself. A download stays `URL` + `URL_HASH` as a GitHub URL with the version in it, so Renovate
+  finds it and `.renovate/refresh-url-hashes.sh` can refresh the hash.
 - Keep the repository free of any one developer's setup: no machine names or local paths.
 - Commit messages are in the past tense like the history ("Added …"), and say why.
