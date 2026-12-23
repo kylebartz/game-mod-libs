@@ -94,5 +94,8 @@ Where the code meets something it doesn't control ([entry-points](standards/entr
 
 The same commit gives the same Windows binaries in any build folder: `/Brepro` and the path
 mapping flags in the top-level `CMakeLists.txt` apply to every target, dependencies included.
-clang-cl names types in anonymous namespaces after the source's absolute path, so code that must
-stay reproducible (the host) keeps its types in a named namespace (`gml::host`).
+clang-cl and MSVC name types in anonymous namespaces after the source's absolute path
+(`?A0x<hash>`), so code that must stay reproducible (the host) keeps its types in a named
+namespace (`gml::host`). Such a name reaches the DLL through RTTI (`std::function`, `shared_ptr`,
+exceptions, `typeid`), and every build of the host checks for one after linking
+(`cmake/check-reproducible.cmake`): one fails the build, naming the type.

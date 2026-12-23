@@ -46,6 +46,15 @@ target_compile_definitions(
   gml_hot_reload_host
   PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE GML_VERSION="${game-mod-libs_VERSION}"
 )
+# The host must build the same bytes in any folder (docs/ARCHITECTURE.md): checked on each build.
+add_custom_command(
+  TARGET gml_hot_reload_host
+  POST_BUILD
+  COMMAND
+    ${CMAKE_COMMAND} -DFILE=$<TARGET_FILE:gml_hot_reload_host> -P
+    ${game-mod-libs_SOURCE_DIR}/cmake/check-reproducible.cmake
+  VERBATIM
+)
 
 # gml_install_hot_reload_host(DESTINATION <dir> [NAME <file>] MOD <path> [PORT <n>] [WATCH ON|OFF])
 #   Installs the host as <dir>/<file> (default hot-reload-host.dll; hot-reload-host.asi for
