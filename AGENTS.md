@@ -55,7 +55,7 @@ names its check and a reason (`task markers` checks both).
 
 | Rule | Read when | Enforced by |
 |---|---|---|
-| A function reads at one level; every layer, type and file pays for itself ([readability](docs/standards/readability.md)) | writing or splitting a function, adding a type, file or target | review; cognitive complexity: clang-tidy |
+| A function reads at one level, in paragraphs with a blank line between steps; every layer, type and file pays for itself ([readability](docs/standards/readability.md)) | writing or splitting a function, adding a type, file or target | review; cognitive complexity: clang-tidy |
 | Names read right at the call site; one word per concept; SPEC.md's words ([naming](docs/standards/naming.md)) | naming anything | review; spelling: clang-tidy |
 | No comments by default; headers give the contract; outside facts cite their source ([comments](docs/standards/comments.md)) | writing a comment or a public header | review |
 | Tests: independent expectations, public surface, red once, never weakened ([testing](docs/standards/testing.md)) | writing or changing a test | review; `task verify` runs every tier that runs here |

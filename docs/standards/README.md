@@ -19,7 +19,7 @@ A rule lives in one of two places:
 
 | Page | Rule |
 |---|---|
-| [readability](readability.md) | a function reads like pseudo-code at one level; every layer, type and file pays for itself |
+| [readability](readability.md) | a function reads like pseudo-code at one level, in paragraphs with a blank line between steps; every layer, type and file pays for itself |
 | [naming](naming.md) | judged at the call site; nouns for types, verbs for operations, one word per concept |
 | [comments](comments.md) | none by default; headers give the contract; protocol and platform facts cite their source |
 | [testing](testing.md) | independent expectations, public surface, red once, never weakened |
