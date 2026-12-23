@@ -15,6 +15,8 @@ building the repository.
   builds and is tested natively on Linux.
 - Each library is optional; a consumer turns off what it doesn't use, and pays for no download
   it doesn't need.
+- `docs/`: the code standards (`standards/`) and the current structure (`ARCHITECTURE.md`). Each
+  library also has an `AGENTS.md` with its own rules.
 - `cmake/clang-cl-cross.cmake`: the cross toolchain (clang-cl against `$WINSDK_DIR`).
 - `CMakePresets.json`: `msvc` (Windows), `cross` (clang-cl from Linux/macOS), `native` (the
   portable parts and their tests).
@@ -36,28 +38,28 @@ A check belongs in a task that `verify` runs, never only in the CI workflow.
 
 ## Rules
 
-- **The hot-reload contract is an ABI.** Mods and hosts are built separately, and `GML_MOD`
-  (`mod.hpp`) refuses a host whose `abi_version` differs. Any incompatible change to
-  `gml_mod_host`, the exported names or the meaning of a field bumps `GML_MOD_ABI_VERSION` in
-  `mod.h`, marks new members `Since ABI <n>`, and says so in the commit message (see 0b0c679).
-- **Public headers are an API.** `hot-reload/include/` and `archipelago/include/` are what
-  consumers compile against; an incompatible change needs a version bump (`project(VERSION)`)
-  and a note in the commit message. Consumers pin a commit and move the pin themselves, so
-  before pushing, check that code-vein-ap builds against the change (configure it with
-  `-DFETCHCONTENT_SOURCE_DIR_GAME-MOD-LIBS=<this checkout>`).
-- **archipelago/SPEC.md binds the client.** It says what the library enforces (Part 1) and
-  what an integration must do (Part 2). Read it before changing the client; a behaviour change
-  updates it in the same commit. Tests cover its rules: unit tests for the core, the fake server
-  for what a real server can't be made to do, the smoke test for the real server.
-- **Windows builds are reproducible**: the same commit gives the same bytes in any build folder
-  (top-level `CMakeLists.txt` explains the flags). Code that must stay reproducible (the host)
-  keeps its types in named namespaces, not anonymous ones.
-- **Never ship the hot-reload host**: it is a development tool with an unauthenticated port.
-  Nothing here may make a release depend on it.
-- Every downloaded dependency is pinned with a hash, and listed with its license in its
-  library's README. Self-hosted Renovate (`.renovaterc.json5`, `.renovate/`, the `Renovate`
-  workflow) opens update pull requests for them, the actions and `flake.lock`; nothing merges by
-  itself. A download stays `URL` + `URL_HASH` as a GitHub URL with the version in it, so Renovate
-  finds it and `.renovate/refresh-url-hashes.sh` can refresh the hash.
-- Keep the repository free of any one developer's setup: no machine names or local paths.
-- Commit messages are in the past tense like the history ("Added …"), and say why.
+Code standards: [docs/standards/](docs/standards/README.md), each page with its reason and a
+boundary test; the current structure: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Each library
+has its own rules in its `AGENTS.md` ([hot-reload](hot-reload/AGENTS.md),
+[archipelago](archipelago/AGENTS.md)); read them before changing it. Open a page when its "read
+when" applies. A justified exception is marked `// std-exception: <page> -- <reason>`; a `NOLINT`
+names its check and a reason.
+
+| Rule | Read when | Enforced by |
+|---|---|---|
+| A function reads at one level; every layer, type and file pays for itself ([readability](docs/standards/readability.md)) | writing or splitting a function, adding a type, file or target | review |
+| Names read right at the call site; one word per concept; SPEC.md's words ([naming](docs/standards/naming.md)) | naming anything | review; spelling: clang-tidy (#6) |
+| No comments by default; headers give the contract; outside facts cite their source ([comments](docs/standards/comments.md)) | writing a comment or a public header | review |
+| Tests: independent expectations, public surface, red once, never weakened ([testing](docs/standards/testing.md)) | writing or changing a test | review; `task verify` runs every tier that runs here |
+| Failure in the result, `[[nodiscard]]`; no exception across an interface; reported once ([errors](docs/standards/errors.md)) | writing a fallible function, calling a throwing dependency, logging | warnings as errors; review |
+| Threads owned and joined; consumer code never on a library thread; no call waits for the network ([threads](docs/standards/threads.md)) | starting a thread, adding shared state or a public call | review; the fake-server tests |
+| Entries from a game, loader or mod are thin; nothing crosses; `DllMain` only starts a thread ([entry-points](docs/standards/entry-points.md)) | adding an export, detour, host function or thread entry | review; `reload-test.ps1` |
+| **The hot-reload contract is an ABI**: an incompatible change to `mod.h` bumps `GML_MOD_ABI_VERSION`, marks new members `Since ABI <n>` and says so in the commit ([hot-reload/AGENTS.md](hot-reload/AGENTS.md)) | changing `mod.h` or `mod.hpp` | `GML_MOD` refuses another ABI; review |
+| **Public headers are an API**: an incompatible change bumps `project(VERSION)` with a note in the commit; before pushing, code-vein-ap builds against the change (configured with `-DFETCHCONTENT_SOURCE_DIR_GAME-MOD-LIBS=<this checkout>`); consumers move their pins themselves | changing anything under `include/` or a target | review; building code-vein-ap |
+| **archipelago/SPEC.md binds the client**; a behaviour change updates it in the same commit ([archipelago/AGENTS.md](archipelago/AGENTS.md)) | changing `archipelago/` | the unit, fake-server and smoke tests |
+| **Windows builds are reproducible**: the same commit gives the same bytes in any build folder; the host's types stay out of anonymous namespaces ([ARCHITECTURE.md](docs/ARCHITECTURE.md#reproducible-builds)) | adding a type to the host, changing build flags | review |
+| **Never ship the hot-reload host**; nothing may make a release need it | anything about installing or loading the host | review |
+| Every download is pinned with a hash and listed with its license in its library's README. Self-hosted Renovate (`.renovaterc.json5`, `.renovate/`, the `Renovate` workflow) opens update pull requests for them, the actions and `flake.lock`, and nothing merges by itself. A download stays a GitHub `URL` with its version in it, plus `URL_HASH`, so Renovate finds it and `.renovate/refresh-url-hashes.sh` refreshes the hash | adding or changing a dependency | `URL_HASH`; Renovate |
+| Formatting | always | clang-format, alejandra (`task fmt`, `task verify`) |
+| No one developer's setup in the repository: no machine names or local paths | adding files, paths or tooling | review |
+| Commit messages are in the past tense like the history ("Added …"), and say why | committing | review |

@@ -566,6 +566,7 @@ DWORD WINAPI start(LPVOID) {
   read_config();
   if (MH_Initialize() != MH_OK) return logf("ERROR", "MinHook failed to initialize"), 0;
   load();
+  // Both threads run until the process exits: nothing unloads the host.
   if (config.port) CloseHandle(CreateThread(nullptr, 0, server_thread, nullptr, 0, nullptr));
   if (config.watch) CloseHandle(CreateThread(nullptr, 0, watch_thread, nullptr, 0, nullptr));
   return 0;
