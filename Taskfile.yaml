@@ -28,6 +28,7 @@ tasks:
         msg: "The cross build's programs run on Windows: test with PRESET=native here, msvc there"
     cmds:
       - task: build
+        vars: { PRESET: '{{.PRESET}}' }
       - ctest --preset {{.PRESET}}
       - cmd: powershell -ExecutionPolicy Bypass -File build/{{.PRESET}}/stage/bin/reload-test.ps1
         platforms: [windows]

@@ -66,9 +66,9 @@
     { "name": "native", "configurePreset": "native", "targets": ["install"] }
   ],
   "testPresets": [
-    { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true } },
-    { "name": "msvc-strict", "configurePreset": "msvc-strict", "output": { "outputOnFailure": true } },
-    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true } }
+    { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "msvc-strict", "configurePreset": "msvc-strict", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
   ],
   "workflowPresets": [
     {
