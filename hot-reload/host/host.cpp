@@ -16,13 +16,14 @@
 
 #include <winsock2.h>
 #include <windows.h>
-#include <MinHook.h>
 #include <share.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -32,9 +33,13 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
+#include <safetyhook.hpp>
+
 #include "gml/mod.h"
+#include "hooks.hpp"
 
 namespace fs = std::filesystem;
 
@@ -132,37 +137,32 @@ std::mutex state_mutex;
 std::map<std::string, Block> blocks;
 
 std::mutex hook_mutex;
-std::vector<void*> hooks;  // targets hooked by the loaded mod
+std::vector<safetyhook::InlineHook> hooks;  // installed by the loaded mod
 
 void host_log(void* /*unused*/, gml_mod_log_level level, const char* message) {
   log_line(level_name(level), "mod", (message != nullptr) ? message : "");
 }
 
 int host_hook(void* /*unused*/, void* target, void* detour, void** original) {
+  if (target == nullptr || detour == nullptr || original == nullptr) return -1;
   std::scoped_lock const lock(hook_mutex);
-  MH_STATUS status = MH_CreateHook(target, detour, original);
-  if (status == MH_OK) {
-    status = MH_EnableHook(target);
-    if (status != MH_OK) MH_RemoveHook(target);
+  auto hook = gml::host::create_hook(target, detour);
+  if (!hook) {
+    logf("ERROR", "hook at %p failed: %s", target, hook.error().c_str());
+    return -1;
   }
-  if (status != MH_OK) {
-    logf("ERROR", "hook at %p failed: %s", target, MH_StatusToString(status));
-    return static_cast<int>(status);
-  }
-  hooks.push_back(target);
+  *original = hook->original<void*>();
+  hooks.push_back(std::move(*hook));
   return 0;
 }
 
 int host_unhook(void* /*unused*/, void* target) {
   std::scoped_lock const lock(hook_mutex);
-  for (auto it = hooks.begin(); it != hooks.end(); ++it) {
-    if (*it != target) continue;
-    MH_DisableHook(target);
-    MH_RemoveHook(target);
-    hooks.erase(it);
-    return 0;
-  }
-  return -1;
+  auto it =
+      std::ranges::find(hooks, static_cast<std::uint8_t*>(target), &safetyhook::InlineHook::target);
+  if (it == hooks.end()) return -1;
+  hooks.erase(it);  // the hook's destructor puts the original bytes back
+  return 0;
 }
 
 void* host_state(void* /*unused*/, const char* name, size_t size) {
@@ -179,19 +179,22 @@ void* host_state(void* /*unused*/, const char* name, size_t size) {
 }
 
 void remove_all_hooks() {
-  std::vector<void*> targets;
+  std::vector<safetyhook::InlineHook> removed;
   {
     std::scoped_lock const lock(hook_mutex);
-    targets.swap(hooks);
+    removed.swap(hooks);
   }
-  if (targets.empty()) return;
-  // Disabling restores the original bytes (MinHook also moves any thread that is in the middle
+  if (removed.empty()) return;
+  // Disabling restores the original bytes (safetyhook also moves any thread that is in the middle
   // of them). Then give calls already inside a trampoline time to leave it before freeing it.
-  for (void* target : targets) MH_DisableHook(target);
+  for (auto& hook : removed) {
+    if (!hook.disable()) logf("ERROR", "unhooking %p failed", static_cast<void*>(hook.target()));
+  }
   // NOLINTNEXTLINE(bugprone-unsafe-functions) -- pacing: the time calls need to leave a trampoline
   Sleep(100);
-  for (void* target : targets) MH_RemoveHook(target);
-  logf("INFO", "removed the mod's %zu hook(s)", targets.size());
+  const size_t count = removed.size();
+  removed.clear();
+  logf("INFO", "removed the mod's %zu hook(s)", count);
 }
 
 // --- the mod's command handler (set from init, or from any of the mod's threads) ---
@@ -579,7 +582,6 @@ DWORD WINAPI startup_thread(LPVOID /*unused*/) {
 
   logf("INFO", "hot-reload host " GML_VERSION " in pid %lu", GetCurrentProcessId());
   read_config();
-  if (MH_Initialize() != MH_OK) return logf("ERROR", "MinHook failed to initialize"), 0;
   load();
   // Both threads run until the process exits: nothing unloads the host.
   // NOLINTBEGIN(bugprone-unsafe-functions) -- the host's threads live as long as the process

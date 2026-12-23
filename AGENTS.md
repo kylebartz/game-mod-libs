@@ -8,7 +8,8 @@ building the repository.
 
 - `hot-reload/` (`GML_HOT_RELOAD`): the host/mod contract (`include/gml/mod.h`, plain C, and its
   C++ wrapper `mod.hpp`), the host DLL (`host/`, Windows only), a fake game and sample mod
-  (`examples/`), the end-to-end reload test (`tests/reload-test.ps1`) and the logging test
+  (`examples/`), the end-to-end reload test (`tests/reload-test.ps1`), the hook test
+  (`tests/hook_test.cpp`, Windows) and the logging test
   (`tests/log_format_test.cpp`, any platform). Its README is the user guide.
 - `archipelago/` (`GML_ARCHIPELAGO`): the Archipelago client core (`include/gml/archipelago/`,
   `src/`), its unit, fake-server and real-server smoke tests (`tests/`). Portable C++20: it also

@@ -23,4 +23,5 @@ these rules are this library's own.
   configured, and nothing in `mod.h` may need the host to work, so a release loader can start the
   same mod.
 - A change to loading, unloading, hooks or commands is shown in `tests/reload-test.ps1` (Windows;
-  CI runs it in `task verify`).
+  CI runs it in `task verify`); a change to how a hook is made (`host/hooks.cpp`), in
+  `tests/hook_test.cpp` with the code it covers assembled by hand.

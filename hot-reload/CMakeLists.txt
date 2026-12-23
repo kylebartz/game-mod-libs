@@ -15,34 +15,33 @@ if(NOT WIN32)
   return() # the host and examples are Windows DLLs: use the msvc or cross preset
 endif()
 
-# MinHook, compiled into the host directly (its own CMake build would add install rules).
-include(FetchContent)
-FetchContent_Declare(
-  minhook
-  URL https://github.com/TsudaKageyu/minhook/archive/refs/tags/v1.3.4.tar.gz
-  URL_HASH SHA256=1aebeae4ca898330c507860acc2fca2eb335fe446a3a2b8444c3bf8b2660a14e
-  SOURCE_SUBDIR no-cmake
-)
-FetchContent_MakeAvailable(minhook)
-add_library(
-  gml_minhook
-  STATIC
-  ${minhook_SOURCE_DIR}/src/buffer.c
-  ${minhook_SOURCE_DIR}/src/hook.c
-  ${minhook_SOURCE_DIR}/src/trampoline.c
-  ${minhook_SOURCE_DIR}/src/hde/hde64.c
-  ${minhook_SOURCE_DIR}/src/hde/hde32.c
-)
-target_include_directories(gml_minhook SYSTEM PUBLIC ${minhook_SOURCE_DIR}/include)
-gml_third_party(gml_minhook)
-
+# The host and everything in it use the static runtime.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# safetyhook with Zydis, its disassembler: the release's amalgamation, compiled into the host
+# directly (Zydis.h makes it a static build).
+include(FetchContent)
+FetchContent_Declare(
+  safetyhook
+  URL https://github.com/cursey/safetyhook/releases/download/v0.8.0/safetyhook-amalgamated-zydis.zip
+  URL_HASH SHA256=b2389535b819c75cd06c185fabc924c19d95075c46ad4def887b0aa0e0010827
+)
+FetchContent_MakeAvailable(safetyhook)
+add_library(
+  gml_safetyhook
+  STATIC
+  ${safetyhook_SOURCE_DIR}/safetyhook.cpp
+  ${safetyhook_SOURCE_DIR}/Zydis.c
+)
+target_include_directories(gml_safetyhook SYSTEM PUBLIC ${safetyhook_SOURCE_DIR})
+target_compile_features(gml_safetyhook PUBLIC cxx_std_23)
+gml_third_party(gml_safetyhook)
+
 # The host: a DLL any loader can put into a game.
-add_library(gml_hot_reload_host SHARED host/host.cpp)
+add_library(gml_hot_reload_host SHARED host/host.cpp host/hooks.cpp)
 add_library(gml::hot-reload-host ALIAS gml_hot_reload_host)
 set_target_properties(gml_hot_reload_host PROPERTIES OUTPUT_NAME hot-reload-host)
-target_link_libraries(gml_hot_reload_host PRIVATE gml_mod gml_minhook ws2_32 gml_options)
+target_link_libraries(gml_hot_reload_host PRIVATE gml_mod gml_safetyhook ws2_32 gml_options)
 target_compile_definitions(
   gml_hot_reload_host
   PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE GML_VERSION="${game-mod-libs_VERSION}"
@@ -86,6 +85,11 @@ endfunction()
 if(GML_BUILD_EXAMPLES)
   add_executable(fake-game examples/fake-game/main.cpp)
   target_link_libraries(fake-game PRIVATE gml_options)
+
+  add_executable(gml-hook-test tests/hook_test.cpp host/hooks.cpp)
+  target_link_libraries(gml-hook-test PRIVATE gml_safetyhook gml_options)
+  target_compile_definitions(gml-hook-test PRIVATE WIN32_LEAN_AND_MEAN)
+  add_test(NAME gml-hook-test COMMAND gml-hook-test)
 
   foreach(bonus 1 2)
     set(target sample-mod-${bonus})

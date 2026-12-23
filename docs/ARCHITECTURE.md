@@ -13,12 +13,12 @@ don't depend on each other.
 
 | Library | Targets | Public headers | Builds on |
 |---|---|---|---|
-| hot-reload | `gml::mod` (INTERFACE: the contract), `gml::hot-reload-host` (the host DLL), `gml_install_hot_reload_host()` | `hot-reload/include/gml/mod.h`, `mod.hpp` | `gml::mod`: any platform (C, or C++17; C++20 with `GML_MOD_FORMAT`); the host: Windows only, with MinHook |
+| hot-reload | `gml::mod` (INTERFACE: the contract), `gml::hot-reload-host` (the host DLL), `gml_install_hot_reload_host()` | `hot-reload/include/gml/mod.h`, `mod.hpp` | `gml::mod`: any platform (C, or C++17; C++20 with `GML_MOD_FORMAT`); the host: Windows only, C++23, with safetyhook |
 | archipelago | `gml::archipelago-core`, `gml::archipelago-session`, `gml::archipelago` (the client) | `archipelago/include/gml/archipelago/*.hpp` | Windows and natively (C++20); the session with apclientpp, IXWebSocket, Mbed TLS, zlib, nlohmann/json |
 
 Everything a consumer can include is under an `include/gml/` folder; `src/` is private.
 Dependencies are fetched by CMake as release archives pinned by hash and compiled into the
-libraries' own static targets (`gml_archipelago_zlib`, `gml_minhook`, ...), so their own CMake
+libraries' own static targets (`gml_archipelago_zlib`, `gml_safetyhook`, ...), so their own CMake
 builds and install rules stay out of the consumer's build. Their include directories are SYSTEM,
 and their sources are compiled without warnings (`gml_third_party`).
 
@@ -32,9 +32,11 @@ public header needs) stays on the target as PUBLIC.
 |---|---|
 | `include/gml/mod.h` | the contract, plain C: `gml_mod_host` (logging, hooks, reload state, the command handler), the mod's two exports, `GML_MOD_ABI_VERSION` |
 | `include/gml/mod.hpp` | C++ over it: `GML_MOD(init, shutdown)`, `gml::mod::Host` (logging, printf-style or with `GML_MOD_FORMAT` `std::format`-style, typed `hook`, `state<T>`, `on_command`), `Reply` |
-| `host/host.cpp` | the host DLL: the ini, the log file, MinHook, loading a copy of the mod and calling it under SEH, removing its hooks on unload, the command port, the file watcher |
+| `host/host.cpp` | the host DLL: the ini, the log file, loading a copy of the mod and calling it under SEH, removing its hooks on unload, the command port, the file watcher |
+| `host/hooks.cpp` | the hooks: safetyhook's inline hooks, refused when the patch would overwrite code past the function's end (`patch_fits`, from the unwind table) |
 | `examples/fake-game`, `examples/sample-mod` | a stand-in game and a mod built twice, for `tests/reload-test.ps1` |
 | `tests/log_format_test.cpp` | `GML_MOD_FORMAT` logging against a fake host, on any platform (CTest) |
+| `tests/hook_test.cpp` | the hooks on hand-assembled functions with unwind entries, Windows (CTest) |
 
 **The contract and its ABI.** The host fills a `gml_mod_host` and passes it to the mod's
 `gml_mod_init`. `abi_version` is `GML_MOD_ABI_VERSION`; `GML_MOD` refuses a host whose version
@@ -81,7 +83,7 @@ Where the code meets something it doesn't control ([entry-points](standards/entr
 
 - **The mod contract** (`mod.h`): calls between the host and a mod, both ways, in C. The host
   wraps its calls into the mod in SEH (`call_init`, `call_command`, `call_shutdown`).
-- **Windows and the game**: the host's `DllMain` (only starts the start thread), MinHook's
+- **Windows and the game**: the host's `DllMain` (only starts the start thread), safetyhook's
   patches of game code (only through `gml_mod_host.hook`).
 - **The Archipelago server**: everything it sends is parsed on the I/O thread, with apclientpp's
   and nlohmann/json's exceptions caught there; malformed packets are dropped with a `Log` event.

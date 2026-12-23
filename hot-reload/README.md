@@ -126,16 +126,31 @@ logged. The host's own commands come first: a mod can't take `status` or `log`.
 Built from this repository (see [Building](../README.md#building)), `build/<preset>/stage/bin`
 holds a fake game, the host and a sample mod. On Windows,
 `powershell -ExecutionPolicy Bypass -File build/<preset>/stage/bin/reload-test.ps1` runs the
-end-to-end test.
+end-to-end test, and `ctest --preset <preset>` the hook test (hand-assembled functions: a jmp stub,
+a rip-relative load, a short jcc, a VEX prologue, a function shorter than the jump, hooking while
+threads call it).
 
 ## Writing a reloadable mod
 
 - Start threads in `init`, and stop *and wait for* them in `shutdown`.
-- Hook through the host. Patches made by hand must be undone in `shutdown`.
+- Hook through the host. Patches made by hand must be undone in `shutdown`. The host refuses a
+  hook whose jump would run past the end of the function into the next one (a function shorter
+  than 5 bytes, known from the unwind table); hook its caller instead.
 - Set the command handler in `init` (`host.on_command`); a command arrives on the host's thread.
 - Keep state that must survive reloads in `host.state<T>()`: plain data only, and no pointers
   into the mod's own code or globals (they move on reload). A connection object (a socket) can't
   survive a reload; reconnect in `init`.
+
+## Third-party code
+
+Fetched by CMake at a pinned version (the archive hash is in [CMakeLists.txt](CMakeLists.txt))
+and built into the host. The host is never shipped, so a mod ships none of it; only `gml::mod`
+(this repository's headers) goes into a mod.
+
+| Project | Version | License | Used for |
+|---|---|---|---|
+| [safetyhook](https://github.com/cursey/safetyhook) | 0.8.0 | BSL-1.0 | the host's inline hooks |
+| [Zydis](https://github.com/zyantific/zydis) | 4.1.0, in safetyhook's amalgamation | MIT | decoding the instructions a hook moves |
 
 ## License
 
