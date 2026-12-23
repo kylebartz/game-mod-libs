@@ -115,7 +115,7 @@ built into `gml::archipelago-session`. A mod that ships it must ship these licen
 | [apclientpp](https://github.com/black-sliver/apclientpp) | 0.6.6 | MIT | the Archipelago protocol |
 | [IXWebSocket](https://github.com/machinezone/IXWebSocket) | 13.0.0 | BSD-3-Clause | WebSocket client |
 | [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) | 3.6.8 | Apache-2.0 | TLS (`wss://`) |
-| [zlib](https://github.com/madler/zlib) | 1.3.2 | zlib | WebSocket compression (permessage-deflate) |
+| [zlib](https://github.com/madler/zlib) | 1.4 | zlib | WebSocket compression (permessage-deflate) |
 | [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | JSON |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | the tests only (never in a library) |
 
