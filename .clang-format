@@ -1,7 +1,7 @@
-# Google style, 100 columns. Includes are sorted and grouped: the file's own header, then Windows
-# and C headers in the order they need (winsock2.h before windows.h, windows.h before the Win32
-# headers that use it), the standard library, other libraries (ours by <gml/...> included), and
-# the file's own directory's headers ("...").
+# Google style (2-space indents, like the CMake: .gersemirc), 100 columns. Includes are sorted and
+# grouped: the file's own header, then Windows and C headers in the order they need (winsock2.h
+# before windows.h, windows.h before the Win32 headers that use it), the standard library, other
+# libraries (ours by <gml/...> included), and the file's own directory's headers ("...").
 BasedOnStyle: Google
 ColumnLimit: 100
 DerivePointerAlignment: false
