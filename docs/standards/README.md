@@ -63,7 +63,7 @@ recorded.
 A justified violation of a page carries a marker on the line or block:
 
 ```cpp
-// std-exception: threads -- the old trampoline must live until calls in it leave
+// std-exception: readability -- one case per Archipelago command, read as the protocol's table
 ```
 
 A `NOLINT` names its check and gives a reason the same way:

@@ -29,8 +29,9 @@ This repository adds what Google leaves to each project:
     when the socket is already closed (WSWRAP_SEND_EXCEPTIONS)", or the top-level
     `CMakeLists.txt`'s account of why clang-cl's anonymous-namespace names break reproducible
     builds.
-*   **Workarounds say what they work around**: "give calls already inside a trampoline time to
-    leave it before freeing it."
+*   **Workarounds say what they work around**: "The kernel copies, so no instrumented store
+    touches the code (or AddressSanitizer's shadow of it) while threads are suspended", on the
+    host's write of a hook's jump.
 *   **No history in comments** ("changed from X", "used to be"): that is git's job. No
     commented-out code.
 
