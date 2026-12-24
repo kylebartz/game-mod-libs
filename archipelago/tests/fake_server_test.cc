@@ -1142,29 +1142,35 @@ TEST_CASE("fake_cached_data_package_without_names_is_fetched_again") {
       return std::ranges::count(c.value("games", std::vector<std::string>{}), "Test Game") > 0;
     });
   };
-  auto fetched_on_connect = [&] {
+  // Whether a new client fetched the package when it connected. A check confirmed right after
+  // connecting is raised only once the scout answer and the packages it needs are in (SPEC.md,
+  // "Checks belong to the slot, not to a save", 4). The session writes a fetched package to
+  // cache_dir before it reports it (session.cc, Store::save), which is what releases them: so by
+  // the CheckConfirmed any fetch has been made and the file is on disk. Each call checks a new
+  // location (one of the other player's), so each raises one.
+  auto fetched_on_connect = [&](int64_t location) {
     auto before = fetches();
     Game g(config);
     g.client.LoadSave(save);
+    CHECK(g.client.Check(location) != ap::CheckResult::kNoSave);
     g.client.Connect(server.Url(), "Player");
-    CHECK(g.RunUntil([&] { return g.IsConnected(); }));
-    g.RunFor(std::chrono::milliseconds(200));
+    CHECK(g.RunUntil([&] { return g.Count<ap::event::CheckConfirmed>() == 1; }));
     return fetches() > before;
   };
 
-  REQUIRE(fetched_on_connect());
+  REQUIRE(fetched_on_connect(1001));
   fs::path package;
   for (const auto& entry : fs::directory_iterator(config.cache_dir)) {
     if (entry.path().filename().string().starts_with("datapackage-Test")) package = entry.path();
   }
   REQUIRE(!package.empty());
 
-  CHECK(!fetched_on_connect());
+  CHECK(!fetched_on_connect(1003));
 
   auto j = json::parse(std::ifstream(package));
   j.erase("location_name_to_id");
   std::ofstream(package) << j.dump();
-  CHECK(fetched_on_connect());
+  CHECK(fetched_on_connect(1005));
 }
 
 TEST_CASE("fake_out_of_order_item_indexes") {
