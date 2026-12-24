@@ -20,6 +20,7 @@
       # what the native preset and its tests need
       native = with pkgs;
         [cmake ninja go-task] # go-task: `task`, the commands in Taskfile.yaml
+        ++ [ccache] # the compiler cache CI's builds use (CMAKE_<LANG>_COMPILER_LAUNCHER in ci.yml)
         ++ [gcovr] # the native tests' coverage (task coverage)
         ++ [python3] # tools/: the marker check (task markers)
         # Archipelago's generator and server (an x86_64 AppImage) for archipelago/tests/smoke-test.sh

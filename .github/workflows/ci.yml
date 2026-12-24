@@ -1,9 +1,10 @@
-# Runs `task verify` on each platform, and nothing else: on Windows with MSVC (the build with
-# warnings as errors, the unit and fake-server tests, the hot-reload test, the tests again under
-# AddressSanitizer), on Linux in the Nix dev shell (the format check, clang-tidy on the cross build,
-# the marker and structure checks, the native build and its tests under ASan and UBSan, then under
-# TSan, and the smoke test against a real Archipelago server from nixpkgs). Actions are pinned to a
-# commit, with the release in a comment.
+# Runs `task verify` on each platform, and nothing else, one part (Taskfile.yaml's verify-*) per
+# job so the parts run at once: on Windows with MSVC (the build with warnings as errors, the unit
+# and fake-server tests and the hot-reload test; then the tests again under AddressSanitizer), on
+# Linux in the Nix dev shell (the format check, clang-tidy on the cross build, the marker and
+# structure checks; the native build and its tests under ASan and UBSan; then under TSan; and the
+# smoke test against a real Archipelago server from nixpkgs). Each matrix lists every part `task
+# verify` runs on its platform. Actions are pinned to a commit, with the release in a comment.
 name: CI
 
 on:
@@ -22,8 +23,13 @@ permissions:
 
 jobs:
   windows:
+    name: windows (${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, sanitizers]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Cache FetchContent downloads
@@ -32,20 +38,34 @@ jobs:
           path: |
             build/msvc-strict/_deps
             build/msvc-asan/_deps
-          key: fetchcontent-windows-${{ hashFiles('**/CMakeLists.txt') }}
+          key: fetchcontent-windows-${{ matrix.part }}-${{ hashFiles('**/CMakeLists.txt') }}
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
-      - name: Verify
-        run: task verify
+      - name: Verify (${{ matrix.part }})
+        run: task verify-${{ matrix.part }}
 
   linux:
+    name: linux (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, tests, sanitizers, smoke]
+    env:
+      # The parts that compile do it through ccache, its cache kept between runs below. Not the
+      # checks: they only configure the cross build, for clang-tidy's compile database.
+      CMAKE_C_COMPILER_LAUNCHER: ${{ matrix.part != 'checks' && 'ccache' || '' }}
+      CMAKE_CXX_COMPILER_LAUNCHER: ${{ matrix.part != 'checks' && 'ccache' || '' }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # The dev shell's Windows SDK is unfree, so no public binary cache has it: keep the store.
-      # Restored here and saved at the end even if a step fails, so the download isn't repeated.
+      # Restored here, and saved by one part at the end even if a step fails, so the download
+      # isn't repeated; every part uses the same dev shell.
       - name: Restore the Nix store
         id: nix-cache
         uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
@@ -59,17 +79,29 @@ jobs:
             build/native/_deps
             build/native-tsan/_deps
             build/cross-strict/_deps
-          key: fetchcontent-linux-${{ hashFiles('**/CMakeLists.txt') }}
+          key: fetchcontent-linux-${{ matrix.part }}-${{ hashFiles('**/CMakeLists.txt') }}
+      # A new entry for each commit, started from the part's last one: ccache finds what an
+      # unchanged file compiled to, and keeps the cache under CCACHE_MAXSIZE.
+      - name: Cache compiler output
+        if: matrix.part != 'checks'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-linux-${{ matrix.part }}-${{ github.sha }}
+          restore-keys: ccache-linux-${{ matrix.part }}-
       - name: Dev shell
         run: nix develop -c true
-      - name: Verify
+      - name: Verify (${{ matrix.part }})
         # The structure check asks GitHub whether the issues an exception or debt entry waits on
         # are closed; the job's token keeps those calls under the API's rate limit.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: nix develop -c task verify
+        run: nix develop -c task verify-${{ matrix.part }}
+      - name: Compiler cache statistics
+        if: always() && matrix.part != 'checks'
+        run: nix develop -c ccache --show-stats
       - name: Save the Nix store
-        if: always() && steps.nix-cache.outputs.hit-primary-key != 'true'
+        if: always() && matrix.part == 'checks' && steps.nix-cache.outputs.hit-primary-key != 'true'
         uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}

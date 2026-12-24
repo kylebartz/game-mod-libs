@@ -47,7 +47,8 @@ Windows (README, "Building"):
 
 *   `task verify`: the gate. Format check, the linters, the marker and structure checks (Linux
     and macOS, in the default dev shell), build with warnings as errors, every test that runs on
-    this platform. CI runs exactly this; run it before pushing.
+    this platform. CI runs exactly this, one part per job (`task verify-checks`, `verify-tests`,
+    `verify-sanitizers`, `verify-smoke`); run it before pushing.
 *   `task lint`: each language's linters (docs/standards/style.md): `task lint-cpp` (clang-tidy
     on the cross build's compile database, and cpplint), `task lint-python` (pylint),
     `task lint-shell` (shellcheck), `task lint-markdown` (markdownlint). `task markers`,

@@ -61,8 +61,9 @@ warnings never fire on them.
 | `task structure` | the generated tables are current, every `CLAUDE.md` is the shim, every page has its frontmatter, every `checks.yaml` entry and every citation in `.agents` resolves, the review prompt names no agent tool or CI service, and no `until #N` exception or debt entry waits on a closed issue (skipped with a notice offline; `tools/structure.toml`); then the check's own tests |
 | `task verify` | everything that runs on this platform: the format check, `lint`, `markers` and `structure` (not on Windows), `test` with the strict preset (`msvc-strict` then `msvc-asan`, `native` then `native-tsan`), and `smoke` (x86_64 Linux) |
 
-CI (`.github/workflows/ci.yml`) runs `task verify`: on Windows with MSVC, and on Linux in
-`nix develop`. Run it before pushing.
+CI (`.github/workflows/ci.yml`) runs `task verify`, one part per job so they run at once
+(`verify-checks`, `verify-tests`, `verify-sanitizers`, `verify-smoke`): on Windows with MSVC, and
+on Linux in `nix develop`, its builds through ccache. Run it before pushing.
 
 `.clangd` points clangd at the cross build's `compile_commands.json`.
 
