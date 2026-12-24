@@ -6,7 +6,9 @@
 // cases are those code-vein-ap's evaluation of safetyhook names (kylebartz/code-vein-ap#36): a jmp
 // stub, a rip-relative first instruction, a short jcc, a VEX prologue, a function shorter than the
 // jump with a neighbour after it or padding, and hooking and unhooking (HookSet, as the host does)
-// while other threads call the function.
+// while other threads call the function; and the host's own: a stuck hook and a call blocked in a
+// detour across a reload (#18), a thread stopped inside the patched bytes (#17), a call that
+// returns inside them (#27), and the original published before the jump (#28).
 
 #include <windows.h>
 
@@ -49,7 +51,7 @@ class CodePage {
                   VirtualAlloc(nullptr, kSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)),
               kSize) {
     std::memset(page_.data(), 0xCC, page_.size());
-    page_[kFlagAt] = 0;
+    std::memset(page_.subspan(kFlagAt, kFlags).data(), 0, kFlags);
     // UNWIND_INFO version 1, no prologue, no codes: a leaf function
     constexpr std::array<uint8_t, 4> kLeaf{0x01, 0x00, 0x00, 0x00};
     std::memcpy(page_.subspan(kUnwindAt).data(), kLeaf.data(), kLeaf.size());
@@ -84,8 +86,8 @@ class CodePage {
     return at;
   }
 
-  // A byte, zero until the test sets it, for code to read; apart from Data's.
-  uint8_t* Flag() { return page_.subspan(kFlagAt).data(); }
+  // One of a few bytes, each zero until the test or the code sets it; apart from Data's.
+  uint8_t* Flag(size_t index) { return page_.subspan(kFlagAt, kFlags).subspan(index, 1).data(); }
 
   // After the last add: the unwind table is sorted by address, as the functions were added.
   void Publish() {
@@ -100,9 +102,10 @@ class CodePage {
   static constexpr size_t kUnwindAt = 4096 - 16;
   static constexpr size_t kDataAt = 4096 - 32;
   static constexpr size_t kFlagAt = 4096 - 24;
+  static constexpr size_t kFlags = 8;
   std::span<uint8_t> page_;
   size_t next_ = 0;
-  std::array<RUNTIME_FUNCTION, 16> functions_{};
+  std::array<RUNTIME_FUNCTION, 32> functions_{};
   size_t count_ = 0;
   bool registered_ = false;
 };
@@ -116,6 +119,14 @@ void PutRel32(uint8_t* from, size_t length, const uint8_t* to) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- a rel32 is a distance
   const auto rel = static_cast<int32_t>(to - std::to_address(instruction.end()));
   std::memcpy(instruction.last(4).data(), &rel, sizeof rel);
+}
+
+// The disp32 of a `op [rip + disp32], imm8` instruction (opcode, ModRM, disp32, imm8): from the
+// end of the instruction to `to`.
+void PutDisp32(std::span<uint8_t> instruction, const uint8_t* to) {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- a disp32 is a distance
+  const auto rel = static_cast<int32_t>(to - std::to_address(instruction.end()));
+  std::memcpy(instruction.subspan(2, 4).data(), &rel, sizeof rel);
 }
 
 int DetourSeven(int /*unused*/) { return 7; }
@@ -211,16 +222,27 @@ int RunCases() {
   constexpr size_t kCallAt = 18;
   uint8_t* calls_interrupted = page.Add(kCaller);
   const std::span<uint8_t> caller_code(calls_interrupted, kCaller.size());
-  {  // the cmp's rel32 (bytes 2 to 5) is from the end of its 7 bytes
-    const std::span<uint8_t> cmp = caller_code.subspan(kSpinAt, 7);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- a rel32 is a distance
-    const auto rel = static_cast<int32_t>(page.Flag() - std::to_address(cmp.end()));
-    std::memcpy(cmp.subspan(2).data(), &rel, sizeof rel);
-  }
+  PutDisp32(caller_code.subspan(kSpinAt, 7), page.Flag(0));
   PutRel32(caller_code.subspan(kCallAt).data(), 5, interrupted);
   uint8_t* slow = page.Add(kBusy);
   uint8_t* kept = page.Add(kBusy);
   uint8_t* reloaded = page.Add(kReturn42);
+
+  // mov byte [rip + entered], 1 ; spin: cmp byte [rip + go], 0 ; je spin ; mov eax, 1 ; ret
+  constexpr std::array<uint8_t, 22> kWaits{0xC6, 0x05, 0x00, 0x00, 0x00, 0x00, 0x01, 0x80,
+                                           0x3D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74, 0xF7,
+                                           0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3};
+  uint8_t* waits = page.Add(kWaits);
+  const std::span<uint8_t> waits_code(waits, kWaits.size());
+  PutDisp32(waits_code.subspan(0, 7), page.Flag(1));
+  PutDisp32(waits_code.subspan(7, 7), page.Flag(2));
+  // call rcx ; add eax, 1 ; ret -- the call returns 2 bytes in, inside a hook's 5-byte jump
+  constexpr std::array<uint8_t, 6> kCallFirst{0xFF, 0xD1, 0x83, 0xC0, 0x01, 0xC3};
+  uint8_t* call_first = page.Add(kCallFirst);
+  // sub rsp, 0x28 ; call rcx ; add rsp, 0x28 ; ret -- the call returns right after the jump
+  constexpr std::array<uint8_t, 11> kCallLast{0x48, 0x83, 0xEC, 0x28, 0xFF, 0xD1,
+                                              0x48, 0x83, 0xC4, 0x28, 0xC3};
+  uint8_t* call_last = page.Add(kCallLast);
 
   page.Publish();
 
@@ -424,10 +446,39 @@ int RunCases() {
       const auto cleared = hooks.Clear();
       EXPECT(cleared.removed == 1);
     } else {
-      std::atomic_ref(*page.Flag()).store(1);  // lets it out of the spin
+      std::atomic_ref(*page.Flag(0)).store(1);  // lets it out of the spin
       ResumeThread(handle);
       thread.join();
     }
+  }
+
+  {  // a call among the instructions the jump would overwrite, returning inside them: refused,
+     // with nothing written, since a thread in the callee would return into the middle of the
+     // jump; the thread waiting in the callee returns to the original code: 1 + 1
+    using CallsFn = int (*)(const void*);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- the bytes are a function
+    auto* const procedure = reinterpret_cast<CallsFn>(call_first);
+    int result = 0;
+    std::thread thread([&] { result = procedure(waits); });
+    // Gives up after 10 s, which only a failure reaches.
+    const ULONGLONG give_up = GetTickCount64() + 10000;
+    while (std::atomic_ref(*page.Flag(1)).load() == 0 && GetTickCount64() < give_up) {
+      std::this_thread::yield();
+    }
+    EXPECT(std::atomic_ref(*page.Flag(1)).load() == 1);
+
+    gml::host::HookSet hooks;
+    EXPECT(!hooks.Add(call_first, detour, &unused_original).has_value());
+    EXPECT(std::memcmp(call_first, kCallFirst.data(), kCallFirst.size()) == 0);
+    std::atomic_ref(*page.Flag(2)).store(1);  // lets it return
+    thread.join();
+    EXPECT(result == 2);
+  }
+
+  {  // a call that is the last instruction the jump overwrites returns after it: allowed
+    auto hook = gml::host::Hook::Create(call_last, detour, &unused_original);
+    EXPECT(hook.has_value());
+    if (hook) EXPECT(AsFn(call_last)(0) == 7);
   }
 
   {  // a hook publishes the original before its jump can run: a thread calling the target the

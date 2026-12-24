@@ -117,7 +117,8 @@ Built from this repository (see [Building](../README.md#building)), `build/<pres
 holds a fake game, the host and a sample mod. On Windows,
 `powershell -ExecutionPolicy Bypass -File build/<preset>/stage/bin/reload-test.ps1` runs the
 end-to-end test, and `ctest --preset <preset>` the hook test (hand-assembled functions: a jmp stub,
-a rip-relative load, a short jcc, a VEX prologue, a function shorter than the jump, hooking while
+a rip-relative load, a short jcc, a VEX prologue, a function shorter than the jump, a call that
+returns inside the jump, hooking while
 threads call it, a thread stopped inside the bytes a hook overwrites, a call blocked in a detour
 across a reload, a hook that can't be removed, a detour called while its hook is installed).
 
@@ -126,7 +127,8 @@ across a reload, a hook that can't be removed, a detour called while its hook is
 *   Start threads in `init`, and stop *and wait for* them in `shutdown`.
 *   Hook through the host. Patches made by hand must be undone in `shutdown`. The host refuses a
     hook whose jump would run past the end of the function into the next one (a function shorter
-    than 5 bytes, known from the unwind table); hook its caller instead.
+    than 5 bytes, known from the unwind table), or whose jump would overwrite a call that returns
+    inside it (a short call such as `call rax` among the first 5 bytes); hook its caller instead.
 *   Set the command handler in `init` (`host.OnCommand`); a command arrives on the host's thread.
 *   Keep state that must survive reloads in `host.State<T>()`: plain data only, and no pointers
     into the mod's own code or globals (they move on reload). A connection object (a socket) can't

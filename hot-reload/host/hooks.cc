@@ -21,6 +21,8 @@
 
 #include "safetyhook.hpp"  // NOLINT(build/include_subdir) -- the amalgamation, at its root
 
+#include "Zydis.h"  // NOLINT(build/include_subdir) -- safetyhook's amalgamation, at its root
+
 namespace gml::host {
 
 namespace {
@@ -52,6 +54,35 @@ std::string Describe(const safetyhook::InlineHook::Error& error) {
 }
 
 bool IsPadding(uint8_t byte) { return byte == 0xCC || byte == 0x90 || byte == 0x00; }
+
+// Refuses a call among the instructions a jump overwrites that returns inside them, as a 2-byte
+// `call rax` first would (#27). A thread in its callee when the jump is written has the return
+// address on its stack, where moving instruction pointers (Patch) doesn't reach, and would return
+// into the middle of the jump. safetyhook 0.8.0 copies such a call into the trampoline and moves
+// only instruction pointers too. A call that ends with the overwritten bytes returns past the jump.
+[[nodiscard]] std::expected<void, std::string> CheckCalls(std::span<const uint8_t> patch) {
+  ZydisDecoder decoder{};
+  if (!ZYAN_SUCCESS(ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64))) {
+    return std::unexpected("the disassembler can't be set up");
+  }
+
+  ZydisDecodedInstruction instruction{};
+  for (size_t at = 0; at < patch.size(); at += instruction.length) {
+    const std::span<const uint8_t> rest = patch.subspan(at);
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, rest.data(), rest.size(),
+                                                    &instruction))) {
+      return std::unexpected(std::format("an instruction at {} can't be decoded",
+                                         static_cast<const void*>(rest.data())));
+    }
+    if (instruction.meta.category == ZYDIS_CATEGORY_CALL && instruction.length < rest.size()) {
+      return std::unexpected(
+          std::format("a call at {} would return into the middle of the {}-byte patch (hook its "
+                      "caller instead)",
+                      static_cast<const void*>(rest.data()), patch.size()));
+    }
+  }
+  return {};
+}
 
 // The jumps (Intel SDM vol. 2A, JMP): E9 rel32, from the end of its 5 bytes; and FF 25 with a
 // rel32 of 0, which jumps to the 8-byte address right after its 6 bytes.
@@ -405,6 +436,9 @@ std::expected<Hook, std::string> Hook::Create(void* target, void* detour, void**
         "its {}-byte patch would overwrite code after the function's end (a function shorter "
         "than the jump)",
         patched));
+  }
+  if (auto calls = CheckCalls(std::span(at, patched)); !calls) {
+    return std::unexpected(std::move(calls.error()));
   }
 
   // A 5-byte jump to an absolute jump near the target (the detour is usually too far for a

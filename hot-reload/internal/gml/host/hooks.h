@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // The host's hooks: inline hooks with safetyhook's trampolines, refused where the patch would
-// overwrite code after the end of the hooked function. Windows only; used by host.cc and
-// tests/hook_test.cc.
+// overwrite code after the end of the hooked function, or a call that returns inside the patch.
+// Windows only; used by host.cc and tests/hook_test.cc.
 #ifndef HOT_RELOAD_INTERNAL_GML_HOST_HOOKS_H_
 #define HOT_RELOAD_INTERNAL_GML_HOST_HOOKS_H_
 
@@ -33,7 +33,8 @@ class Hook {
  public:
   // Enabled. `*original` gets the trampoline before the jump is written, so a call that reaches
   // the detour at once can call it (#28). Nothing is written when it fails, as when PatchFits
-  // refuses it, and `*original` is left as it was; the error says why.
+  // refuses it or a call among the overwritten instructions would return inside them (#27), and
+  // `*original` is left as it was; the error says why.
   [[nodiscard]] static std::expected<Hook, std::string> Create(void* target, void* detour,
                                                                void** original);
 
