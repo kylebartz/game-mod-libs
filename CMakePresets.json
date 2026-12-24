@@ -92,11 +92,11 @@
     { "name": "native-coverage", "configurePreset": "native-coverage" }
   ],
   "testPresets": [
-    { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
-    { "name": "msvc-strict", "configurePreset": "msvc-strict", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
-    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
-    { "name": "msvc-asan", "configurePreset": "msvc-asan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
-    { "name": "native-tsan", "configurePreset": "native-tsan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+    { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error", "jobs": 8 } },
+    { "name": "msvc-strict", "configurePreset": "msvc-strict", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error", "jobs": 8 } },
+    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error", "jobs": 8 } },
+    { "name": "msvc-asan", "configurePreset": "msvc-asan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error", "jobs": 8 } },
+    { "name": "native-tsan", "configurePreset": "native-tsan", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error", "jobs": 8 } },
     { "name": "native-coverage", "configurePreset": "native-coverage", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
   ],
   "workflowPresets": [

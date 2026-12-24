@@ -277,8 +277,35 @@ if(GML_BUILD_EXAMPLES)
   if(WIN32)
     target_link_libraries(gml-archipelago-fake-server-tests PRIVATE psapi)
   endif()
-  add_test(NAME gml-archipelago-fake-server-tests COMMAND gml-archipelago-fake-server-tests)
-  set_tests_properties(gml-archipelago-fake-server-tests PROPERTIES TIMEOUT 300)
+  # One test for each test case, so ctest runs them side by side (the test presets' jobs): each
+  # case starts its own fake server, on a port the OS picks, in a directory of its own, and most
+  # spend their time waiting on it. fake_large_backlog runs alone: it bounds how long 10,000 items
+  # take, and other tests on the same cores would slow it. The cases are read from the source
+  # (doctest's own discovery runs the program at build time, which the cross build can't), and
+  # the last test checks that the program has as many.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tests/fake_server_test.cc)
+  file(STRINGS tests/fake_server_test.cc fake_server_cases REGEX "^TEST_CASE\\(\"[^\"]+\"\\)")
+  list(LENGTH fake_server_cases fake_server_case_count)
+  foreach(line IN LISTS fake_server_cases)
+    string(REGEX REPLACE "^TEST_CASE\\(\"([^\"]+)\"\\).*" "\\1" name "${line}")
+    add_test(
+      NAME gml-archipelago-fake-server-tests/${name}
+      COMMAND gml-archipelago-fake-server-tests --test-case=${name}
+    )
+    set_tests_properties(gml-archipelago-fake-server-tests/${name} PROPERTIES TIMEOUT 120)
+    if(name STREQUAL "fake_large_backlog")
+      set_tests_properties(gml-archipelago-fake-server-tests/${name} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+  endforeach()
+  add_test(
+    NAME gml-archipelago-fake-server-tests/count
+    COMMAND gml-archipelago-fake-server-tests --count
+  )
+  set_tests_properties(
+    gml-archipelago-fake-server-tests/count
+    PROPERTIES
+      PASS_REGULAR_EXPRESSION "test cases passing the current filters: ${fake_server_case_count}\n"
+  )
 
   add_executable(gml-archipelago-smoke tests/smoke.cc)
   target_link_libraries(gml-archipelago-smoke PRIVATE gml_archipelago_client gml_options)

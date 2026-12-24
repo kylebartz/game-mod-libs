@@ -84,7 +84,8 @@ The core is portable, so its tests run on Linux: `cmake --workflow --preset nati
 dev shell) builds everything natively and runs the tests under AddressSanitizer and
 UndefinedBehaviorSanitizer, `--preset native-tsan` under ThreadSanitizer.
 
-`gml-archipelago-fake-server-tests` (in CTest too, on Linux and Windows) runs the client against
+`gml-archipelago-fake-server-tests` (in CTest too, on Linux and Windows, one CTest test per case
+so they run side by side; `ctest -R <name>` runs one) runs the client against
 a scripted fake server in the same process (`tests/fake_server.h`: IXWebSocket's server side,
 plain `ws://` on 127.0.0.1, an ephemeral port), for what a real server can't be made to do on
 demand: server rollbacks and re-syncs (matched by identity; unavailable without the item list
