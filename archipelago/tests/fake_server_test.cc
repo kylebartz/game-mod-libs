@@ -1655,7 +1655,8 @@ TEST_CASE("fake_resync_keeps_publication_state_for_the_same_held_pickup_mismatch
   g.client.LoadSave(save);
   g.client.Connect(server.Url(), "Player");
   REQUIRE(g.RunUntil([&] {
-    return g.IsConnected() && g.client.Lookup(1002) && g.client.ReceivedItems().size() == 2;
+    return g.Last<ap::event::Connected>() != nullptr && g.IsConnected() && g.client.Lookup(1002) &&
+           g.client.ReceivedItems().size() == 2;
   }));
   REQUIRE(g.client.Check(1002, ap::OwnItem::kAlreadyGiven) == ap::CheckResult::kSending);
   auto warnings = [&] {
@@ -1686,20 +1687,42 @@ TEST_CASE("fake_resync_keeps_publication_state_for_the_same_held_pickup_mismatch
   REQUIRE(result.status == ap::ResyncPreview::Status::kAvailable);
   CHECK(result.warnings == preview.warnings);
 
-  auto batch = g.client.PendingItems(2);
-  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  auto require_held_retry = [&] {
+    ap::ItemBatch batch;
+    REQUIRE(g.RunUntil([&] {
+      batch = g.client.PendingItems(2);
+      return !batch.items.empty();
+    }));
+
+    REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+    REQUIRE_EQ(batch.items.size(), 2);
+    size_t const held_index = server_item == 777 ? 0 : 1;
+    const auto& offered = batch.items[held_index];
+    REQUIRE_EQ(offered.index, static_cast<int64_t>(held_index));
+    REQUIRE_EQ(offered.location, 1002);
+    REQUIRE_EQ(offered.item, server_item);
+    REQUIRE_EQ(offered.player, kSelf);
+    const auto& unrelated = batch.items[1 - held_index];
+    REQUIRE_EQ(unrelated.index, static_cast<int64_t>(1 - held_index));
+    REQUIRE_EQ(unrelated.location, 2001);
+    REQUIRE_EQ(unrelated.item, 909);
+    REQUIRE_EQ(unrelated.player, kOther);
+
+    auto held = g.client.HeldItems();
+    REQUIRE(std::ranges::any_of(held, [&](const ap::HeldItem& entry) {
+      return entry.item.index == offered.index && entry.item.location == offered.location &&
+             entry.item.item == offered.item && entry.kind == ap::HoldKind::kUnsupported &&
+             entry.reason == "held receipt";
+    }));
+  };
+  require_held_retry();
   g.Frame();
   const auto expected = server_item == 777 ? 1 : 2;
   CHECK_EQ(warnings(), expected);
   CHECK(g.Logged("the server's item " + std::to_string(server_item) + " from location 1002"));
-  auto held = g.client.HeldItems();
-  CHECK(std::ranges::any_of(held, [server_item](const ap::HeldItem& entry) {
-    return entry.item.item == server_item && entry.reason == "held receipt";
-  }));
-
   auto current = g.client.Binding();
   g.client.LoadSave(current);
-  g.client.PendingItems(2);
+  require_held_retry();
   g.Frame();
   CHECK_EQ(warnings(), expected + 1);
 }
@@ -2242,7 +2265,9 @@ TEST_CASE("fake_early_pickup_confirmation_survives_event_publication_failure") {
   });
   g.client.LoadSave(BoundSave(server, dir.path));
   g.client.Connect(server.Url(), "Player");
-  REQUIRE(g.RunUntil([&] { return g.IsConnected() && g.client.Lookup(1002); }));
+  REQUIRE(g.RunUntil([&] {
+    return g.Last<ap::event::Connected>() != nullptr && g.IsConnected() && g.client.Lookup(1002);
+  }));
   REQUIRE(g.client.Check(1002) == ap::CheckResult::kSending);
   REQUIRE(g.RunUntil([&] { return g.granted.contains({kSelf, 1002}); }));
 
@@ -2250,9 +2275,11 @@ TEST_CASE("fake_early_pickup_confirmation_survives_event_publication_failure") {
   server.Give({{.item = 501, .location = 1002, .player = kSelf}});
   REQUIRE(g.RunUntil([&] { return g.client.ReceivedItems().size() == 1; }));
   ap::ItemBatch batch;
-  REQUIRE_NOTHROW(batch = g.client.PendingItems(1));
-  CHECK_FALSE(fail_publication);
-  CHECK(batch.items.empty());
+  REQUIRE(g.RunUntil([&] {
+    REQUIRE_NOTHROW(batch = g.client.PendingItems(1));
+    REQUIRE(batch.items.empty());
+    return !fail_publication;
+  }));
   CHECK(g.client.Received(0));
   CHECK(g.client.Binding().pickups.empty());
   g.Frame();
@@ -2265,10 +2292,28 @@ TEST_CASE("fake_early_pickup_confirmation_survives_event_publication_failure") {
     ap::SaveBinding other = g.client.Binding();
     other.save_id = "other-save";
     g.client.LoadSave(other);
+    server.Give({FromOther(2001, 71)});
+    REQUIRE(g.RunUntil([&] {
+      batch = g.client.PendingItems(1);
+      return !batch.items.empty();
+    }));
+    REQUIRE_EQ(batch.items.size(), 1);
+    CHECK_EQ(batch.items[0].index, 1);
+    CHECK_EQ(batch.items[0].item, 71);
+    CHECK_EQ(batch.items[0].location, 2001);
+    CHECK_EQ(batch.items[0].player, kOther);
+    CHECK_EQ(batch.remaining, 0);
+  } else {
+    REQUIRE(g.RunUntil([&] {
+      REQUIRE(g.client.PendingItems(1).items.empty());
+      return g.Count<ap::event::PickupsConfirmed>() != 0;
+    }));
+    const auto* confirmation = g.Last<ap::event::PickupsConfirmed>();
+    REQUIRE(confirmation);
+    REQUIRE_EQ(confirmation->items.size(), 1);
+    CHECK_EQ(confirmation->items[0].index, 0);
+    CHECK_EQ(confirmation->items[0].location, 1002);
   }
-  g.apply = true;
-  g.Frame();
-  g.Frame();
   g.Frame();
   CHECK_EQ(g.Count<ap::event::PickupsConfirmed>(), load_other_save ? 0 : 1);
   CHECK_EQ((g.granted[{kSelf, 1002}]), 1);
