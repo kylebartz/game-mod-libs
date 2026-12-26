@@ -123,6 +123,8 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     asking. On an operational failure before automatic binding commits, the save stays unbound
     and can bind on the next connection. If the connection request could not be queued, the
     current connection and proposal stay active and the failure is logged when possible.
+    `RequestDisconnect()` requests the same disconnect and returns false if it could not be
+    queued. Its caller reports the error and can close the client to ensure the socket is stopped.
 *   Declined, the save stays unbound and is proposed again on the next `Connect()` (not again in
     the same connection).
 *   Confirmed, the save binds: its own log is merged into the slot's log (one write), the merged

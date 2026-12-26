@@ -69,7 +69,8 @@ struct SessionTestAccess {
                                                      .tick = {},
                                                      .before_progress = std::move(before_progress),
                                                      .before_probe = {},
-                                                     .before_dispatch_progress = {}});
+                                                     .before_dispatch_progress = {},
+                                                     .before_disconnect = {}});
   }
 };
 
@@ -318,6 +319,29 @@ TEST_CASE("fake_bind_confirm_merges_unbound_checks") {
   CHECK(!fs::exists(dir.path / ap::CheckLog::UnboundFileName(save.save_id)));
   CHECK(fs::exists(dir.path / ap::CheckLog::MergedFileName(save.save_id, b.seed, b.slot)));
   CHECK(g.NoDuplicates());
+}
+
+TEST_CASE("fake_checked_disconnect_preserves_the_proposal_on_queue_failure") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  bool fail_disconnect = true;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kDisconnect && fail_disconnect) InjectFailure();
+  });
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto proposal = g.LastProposal().proposal_id;
+
+  CHECK_FALSE(g.client.RequestDisconnect());
+  CHECK(g.client.State() == ap::ConnectionState::kConnected);
+  REQUIRE(g.client.AnswerBind(proposal, ap::BindDecision::kConfirm));
+
+  fail_disconnect = false;
+  REQUIRE(g.client.RequestDisconnect());
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Disconnected>() == 1; }));
 }
 
 TEST_CASE("fake_proposal_failure_does_not_reuse_the_previous_id") {

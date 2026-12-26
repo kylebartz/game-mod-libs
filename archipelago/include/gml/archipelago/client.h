@@ -149,6 +149,9 @@ class Client {
   // reconnects by itself until Disconnect().
   void Connect(std::string server, std::string slot_name, std::string password = {});
   void Disconnect();  // and stays disconnected until the next Connect()
+  // Requests the same disconnect. On failure the request did not queue and the session stays
+  // as it was. The caller handles the error.
+  [[nodiscard]] bool RequestDisconnect() noexcept;
   [[nodiscard]] ConnectionState State() const;
 
   // The save the player is in. A new save starts as SaveBinding::Create(): unbound, with its own
@@ -243,6 +246,7 @@ class Client {
     kBind,
     kAfterBind,
     kConnect,
+    kDisconnect,
     kPrepareProgress,
     kSendProgress,
     kAfterTick,

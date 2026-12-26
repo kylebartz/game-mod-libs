@@ -213,6 +213,8 @@ class Session {
     // Test fault injection before queueing a probe, on the I/O thread.
     std::function<void()> before_probe;
     std::function<void()> before_dispatch_progress;
+    // Test fault injection on the thread that requested disconnection.
+    std::function<void()> before_disconnect;
   };
   Session(SessionConfig config, Hooks hooks);
   struct ConnectRequest {

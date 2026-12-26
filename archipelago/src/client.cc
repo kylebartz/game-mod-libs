@@ -75,6 +75,7 @@ struct Client::Impl {
       hooks.before_progress = [this] { before_operation(Operation::kSendProgress); };
       hooks.before_probe = [this] { before_operation(Operation::kQueueProbe); };
       hooks.before_dispatch_progress = [this] { before_operation(Operation::kDispatchProgress); };
+      hooks.before_disconnect = [this] { before_operation(Operation::kDisconnect); };
     }
 
     std::scoped_lock const lock(m);  // the hooks wait for `session`
@@ -926,14 +927,26 @@ void Client::Connect(std::string server, std::string slot_name, std::string pass
 }
 
 void Client::Disconnect() {
-  std::scoped_lock const lock(impl_->m);
-  auto& i = *impl_;
-  if (!i.session->TryDisconnect()) {
-    i.ReportOperationError("could not queue Archipelago connection change");
+  if (RequestDisconnect()) return;
+  try {
+    std::scoped_lock const lock(impl_->m);
+    impl_->ReportOperationError("could not queue Archipelago connection change");
+  } catch (...) {
     return;
   }
-  i.resync_ready = false;
-  if (i.save == Impl::Save::kProposed) i.save = Impl::Save::kUnbound;
+}
+
+bool Client::RequestDisconnect() noexcept {
+  try {
+    std::scoped_lock const lock(impl_->m);
+    auto& i = *impl_;
+    if (!i.session->TryDisconnect()) return false;
+    i.resync_ready = false;
+    if (i.save == Impl::Save::kProposed) i.save = Impl::Save::kUnbound;
+  } catch (...) {
+    return false;
+  }
+  return true;
 }
 
 ConnectionState Client::State() const { return impl_->session->State(); }

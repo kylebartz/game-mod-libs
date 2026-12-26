@@ -714,6 +714,7 @@ bool Session::TryConnect(ConnectRequest connection) noexcept {
 
 bool Session::TryDisconnect() noexcept {
   try {
+    if (impl_->hooks.before_disconnect) impl_->hooks.before_disconnect();
     impl_->PostConnection([impl = impl_.get()](uint64_t request) {
       impl->want_connection = false;
       impl->MakeConnection(request);
