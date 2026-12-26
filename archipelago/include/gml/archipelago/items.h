@@ -8,6 +8,8 @@
 #define ARCHIPELAGO_INCLUDE_GML_ARCHIPELAGO_ITEMS_H_
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -32,16 +34,21 @@ enum class HoldKind : uint8_t {
   kUnsupported,  // this mod version can't apply it (an unknown item, a bug): an update may
 };
 
+struct HeldItem {
+  Item item;  // index, item, location and finding player
+  HoldKind kind = HoldKind::kTemporary;
+  std::string reason;
+};
+
 struct HeldEntry {
   int64_t index = 0;
   HoldKind kind = HoldKind::kTemporary;
   std::string reason;  // for the player
 };
 
-// An item the save has ahead of the server's entry for it: an own-world item granted when the
-// player picked it up (by the library, or by the game itself; see SPEC.md, "Own-world items at
-// pickup"), or one the save kept through a re-sync. When the server's entry with this (player,
-// location) comes, it is applied silently.
+// A grant for a real (player, location) that is not yet matched to a server entry. A matching
+// receipt is applied silently. If a different receipt stays held, the grant is kept for re-sync
+// until that hold is applied (SPEC.md, "Own-world items at pickup").
 struct PickupGrant {
   int player = 0;  // the slot that found it (-1: the save's slot, once it is bound)
   int64_t location = 0;
@@ -57,7 +64,9 @@ struct SaveBinding {
   int64_t applied_count = 0;    // N: entries [0, N) are received, except the held ones
   std::vector<HeldEntry> held;  // entries below N not applied yet, in index order
   uint64_t fingerprint = 0;     // of entries [0, N) (item, location, player): detects another list
-  std::vector<PickupGrant> pickups;  // granted ahead of the server's entry, not applied yet
+  std::vector<PickupGrant> pickups;  // grants still tracked separately from server entries
+
+  std::vector<HeldItem> held_found;  // deferred Found items awaiting a server index
 
   [[nodiscard]] bool Bound() const { return !seed.empty(); }
   // Received(k) = k < N && k not held
@@ -66,8 +75,8 @@ struct SaveBinding {
   // A new, unbound save with a random save_id.
   static SaveBinding Create();
   [[nodiscard]] bool PickedUp(int player, int64_t location) const;
-  // One line of text: "archipelago-save 1 id ... applied ... fp ... slot ... seed ... held ...
-  // pickups ... name ...".
+  // One line of text (SPEC.md, "Saves"). Version 2 carries
+  // held Found items and preserves literal dash reasons in indexed holds.
   [[nodiscard]] std::string Encode() const;
   static std::optional<SaveBinding> Decode(std::string_view line);
 };
@@ -84,7 +93,7 @@ struct ResyncPreview {
   enum class Status : uint8_t {
     kNotNeeded,    // the server's list matches the save
     kAvailable,    // a re-sync can be done; see below
-    kUnavailable,  // the list the save was built from isn't on disk (missing or damaged)
+    kUnavailable,  // old list missing or damaged, or Resync could not prepare the plan or retries
     kNotReady,     // the server hasn't confirmed it has processed the resent checks yet: wait for
                    // event::ResyncReady
   };
@@ -120,8 +129,8 @@ struct ItemBatch {
                // one summary ("received 37 items")
     kLive,     // arrived during play: worth a notification each
     kRetry,    // held items, offered again
-    kFound,    // own-world items from this save's checks, granted before the server sends them
-               // (index -1; report them with MarkFound(location))
+    kFound,    // own-world items from checks, including retries before a server index is known
+               // (index -1; report them by location)
   };
   Mode mode = Mode::kLive;
   std::vector<Item> items;  // in index order
@@ -213,27 +222,77 @@ class ItemTracker {
   bool Found(int64_t location, int64_t item, int receiver, unsigned flags);
   // The game granted a Found item: it is recorded in the save's pickups.
   [[nodiscard]] bool MarkFound(int64_t location);
+  // Defer a Found item by location, or update its reason on retry.
+  [[nodiscard]] bool MarkFoundHeld(int64_t location, HoldKind kind, std::string reason);
   // The game itself gave the own-world item at `location` (`item`, or 0 if it isn't known):
-  // recorded in the save's pickups like a grant, and nothing is offered for it. For an unbound
-  // save it is recorded for the slot the save binds to. False if the save already has the
-  // server's entry for it.
-  bool GivenByGame(int64_t location, int64_t item);
+  // record the grant so a matching receipt is never offered. A differing receipt can still be
+  // offered. For an unbound save record the grant for the slot it binds to. False if the save
+  // already applied the server's entry and has no separate grant to record, or if recording
+  // failed.
+  [[nodiscard]] bool GivenByGame(int64_t location, int64_t item);
   // Server entries applied silently because they matched a pickup grant, since the last call.
   std::vector<Item> TakeAbsorbed();
   std::vector<std::string> TakeWarnings();
 
  private:
+  friend class Client;
+  friend ResyncPlan PlanResync(const SaveBinding& save, std::span<const Item> old_list,
+                               std::span<const Item> server);
+
+  // Held mismatch warnings stay in the preview and are published through the tracker.
+  static ResyncPlan BuildResyncPlan(const SaveBinding& save, std::span<const Item> old_list,
+                                    std::span<const Item> server,
+                                    std::vector<size_t>* held_warning_offsets);
+
+  // Stage the new retry queues before replacing the binding. The hook is for client fault tests.
+  void LoadWithFoundRetryHook(SaveBinding binding, const std::function<void()>& before_found);
+
+  // Stage additions before committing either retry queue. The hook is for client fault tests.
+  void QueueRetries(const std::function<void()>& before_found);
+  // Consume already-given evidence for items that were held before the list became available.
+  void AbsorbHeldPickups();
+  // Keep publication state for the discrepancies that survived re-sync.
+  void ReconcileResyncPickupWarnings();
+  // Warn once per indexed hold while the differing grant is retained.
+  void WarnHeldPickupMismatch(const Item& receipt, const PickupGrant& grant);
+  [[nodiscard]] bool RecordFoundGrant(int64_t location, const std::function<void()>& before_record);
+  // Records the grant, letting Client handle an evidence allocation failure.
+  [[nodiscard]] bool RecordGameGrant(int64_t location, int64_t item,
+                                     const std::function<void()>& before_record);
+  // Retire the grant evidence after applying the differing indexed item.
+  void ClearHeldPickup(int64_t index);
+  // Report when the server has a different item from the one the game gave.
+  [[nodiscard]] bool MatchesPickup(const Item& receipt, const PickupGrant& grant);
   bool Advance(int64_t index);  // N == index: fingerprint it and move N on
-  void Absorb();                // apply server entries at N that match pickup grants
-  bool HasOwnEntryBelowN(int64_t location) const;
+  ItemBatch TakeWithConfirmationHook(size_t max, const std::function<void()>& before_confirmation);
+  [[nodiscard]] bool HasAbsorbed() const { return !absorbed_.empty(); }
+  // Process pickups and held Found receipts at N. The hook is for client fault tests.
+  [[nodiscard]] bool Absorb(const std::function<void()>& before_confirmation);
+  // Whether a known receipt at or above N blocks this Found offer.
+  [[nodiscard]] bool ReceiptTakesPrecedence(int64_t location) const;
+  // Keep a conflicting location hold and its due state until the live receipt can resolve it.
+  void RecordHeldFoundGrant(const PickupGrant& grant);
+  // A receipt for this slot and location at or above N, in a verified list.
+  [[nodiscard]] const Item* OwnEntryFromN(int64_t location) const;
+  // Transfer a location hold to its server index when the receipt is next.
+  [[nodiscard]] bool ReconcileFound(const Item& receipt);
+  // The receipt at this slot and location in the handled prefix, if present.
+  [[nodiscard]] const Item* OwnEntryBelowN(int64_t location) const;
 
   SaveBinding binding_;
   ItemLedger ledger_;
   size_t catch_up_end_ = 0;  // entries before this index are backlog
+  struct HeldPickupMismatch {
+    int64_t index = -1;
+    int64_t receipt_item = 0;
+    int64_t grant_item = 0;
+  };
+  // Tracks prepared warnings by finding player and location while the receipt stays held.
+  std::map<std::pair<int, int64_t>, HeldPickupMismatch> held_pickup_mismatches_;
   std::set<int64_t> due_;    // held entries to offer again
   std::vector<Item> found_;  // own-world finds to offer (index -1)
   std::vector<Item> absorbed_;
-  std::vector<std::string> warnings_;
+  std::vector<std::string> warnings_;  // pending publication for the loaded save
   mutable uint64_t verified_generation_ = ~0ULL;
   mutable int64_t verified_count_ = -1;
   mutable Verdict verified_ = Verdict::kUnknown;

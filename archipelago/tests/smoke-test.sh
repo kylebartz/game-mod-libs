@@ -322,6 +322,52 @@ expect "$log" "event: server rollback resolved \(re-synced\)" "and cleared the r
 expect "$log" "apply retry: 1 items from entry" "the one item was given"
 expect "$log" "^applied_count: 8$" "the save matches the server's list"
 expect "$log" "^pending items: 0$" "nothing else is pending"
+
+read -r retry_check _ < <(sed -nE 's/^missing: //p' "$log")
+echo "== native report deadline"
+cp -r "$logs" "$work/report-deadline-logs"
+sed 's/ held 0 / held 1 0:t:smoke-retry /' "$save" >"$work/before-report-deadline.txt"
+cp "$work/before-report-deadline.txt" "$work/report-deadline-save.txt"
+log=$work/report-deadline.log
+status=0
+"${smoke[@]}" --server "ws://127.0.0.1:$port" --game APQuest --slot Player \
+  --dir "$work/report-deadline-logs" --save "$work/report-deadline-save.txt" \
+  --check first-missing --game-gave --fail-grant-reports 1000 \
+  --goal --apply all --apply-online --wait 1 >"$log" 2>&1 || status=$?
+sed 's/^/  | /' "$log"
+expect "$log" "^check $retry_check: native grant report unresolved at deadline$" \
+  "a persistent failure was reported"
+expect_not "$log" "^apply " "item pulls stayed paused"
+if grep -q '^goal ' "$work/report-deadline-logs"/slot-*.checks; then
+  echo "  FAILED: announced the goal before reporting the grant"
+  failures=$((failures + 1))
+else
+  echo "  ok: the goal stayed paused"
+fi
+if [[ $status == 1 ]] && cmp -s "$work/before-report-deadline.txt" "$work/report-deadline-save.txt"; then
+  echo "  ok: deadline failed without writing the save"
+else
+  echo "  FAILED: deadline status $status or changed save"
+  failures=$((failures + 1))
+fi
+
+echo "== retry native report"
+log=$work/"retry native report".log
+if "${smoke[@]}" --server "ws://127.0.0.1:$port" --game APQuest --slot Player \
+  --dir "$logs" --save "$save" --check first-missing --game-gave \
+  --fail-grant-reports 1 --apply all --wait 3 >"$log" 2>&1; then
+  echo "  ok: the retry run succeeded"
+else
+  echo "  FAILED: the retry run exited with status $?"
+  failures=$((failures + 1))
+fi
+sed 's/^/  | /' "$log"
+expect "$log" "^check $retry_check: retrying native grant report$" "the first report failed"
+expect "$log" "^check $retry_check: sending$" "the same resolved location was reported again"
+expect "$log" "^event: pickup confirmed: entry 8 item [0-9]+ location $retry_check$" \
+  "the receipt confirmed the native grant"
+expect_not "$log" "^apply " "the native grant was not given again"
+expect "$save" "^archipelago-save [12] id [^ ]+ applied 9 " "the confirmed receipt was saved"
 stop_server
 
 # Two players: hints for another player's items at our locations (as a shop would), names that

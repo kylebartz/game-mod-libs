@@ -21,6 +21,7 @@
 #include <functional>
 #include <ios>
 #include <map>
+#include <new>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -36,6 +37,7 @@
 
 #include "doctest/doctest.h"
 
+#include "archipelago/tests/client_test_access.h"
 #include "gml/archipelago/check_log.h"
 #include "gml/archipelago/client.h"
 #include "gml/archipelago/item_list_cache.h"
@@ -53,13 +55,6 @@
 #endif
 
 namespace gml::archipelago {
-
-struct ClientTestAccess {
-  using Operation = Client::Operation;
-  static Client WithFaults(Config config, std::function<void(Operation)> before_operation) {
-    return {std::move(config), std::move(before_operation)};
-  }
-};
 
 struct SessionTestAccess {
   static Session WithHooks(SessionConfig config, std::function<bool(SessionEvent&)> event,
@@ -1047,7 +1042,7 @@ TEST_CASE("fake_bind_declined_stays_unbound_until_next_connect") {
   Game g(dir.path);
   g.bind = Game::Bind::kDecline;
   g.client.LoadSave(ap::SaveBinding::Create());
-  g.client.Check(1001);
+  (void)g.client.Check(1001);
   g.client.Connect(server.Url(), "Player");
 
   CHECK(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
@@ -1200,7 +1195,7 @@ TEST_CASE("fake_declined_room_cannot_inherit_another_rooms_proposal") {
   Game g(dir.path);
   g.bind = Game::Bind::kIgnore;
   g.client.LoadSave(ap::SaveBinding::Create());
-  g.client.Check(1001);
+  (void)g.client.Check(1001);
   g.client.Connect(server.Url(), "Player");
   REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
   const auto first = g.LastProposal();
@@ -1362,7 +1357,7 @@ TEST_CASE("fake_bound_save_of_another_slot_is_refused") {
   CHECK((!server.Commands("Connect").empty() &&
          server.Commands("Connect").front().value("name", "") == "Player"));
 
-  g.client.Check(1001);
+  (void)g.client.Check(1001);
   g.RunFor(std::chrono::milliseconds(500));
   CHECK_EQ(server.Count("LocationChecks"), 0);
   CHECK((g.applied.empty() && g.client.PendingCount() == 0));
@@ -1563,6 +1558,150 @@ TEST_CASE("fake_resync_unavailable_without_the_item_list_cache") {
   CHECK(g.client.InServerRollback());
   CHECK_EQ(g.client.Binding().applied_count, 5);
   CHECK(g.applied.empty());
+}
+
+TEST_CASE("fake_resync_found_retry_preparation_failure_leaves_the_save_unchanged") {
+  using Operation = ap::ClientTestAccess::Operation;
+  ResyncSetup s;
+  s.server.WithRoom([&](fake::Room& room) {
+    room.items = {s.old_list[0], s.old_list[2], s.old_list[1]};
+    for (size_t k = 0; k < room.items.size(); ++k) room.items[k].index = static_cast<int64_t>(k);
+  });
+  s.save.held_found = {{.item = {.index = -1, .item = 501, .location = 1002, .player = kSelf},
+                        .kind = ap::HoldKind::kUnsupported,
+                        .reason = "wait for safe point"}};
+  Operation failure = Operation::kPrepareResyncFoundRetries;
+  SUBCASE("retry allocation fails") {}
+  SUBCASE("planning allocation fails") { failure = Operation::kPrepareResyncPlan; }
+  bool fail_prepare = true;
+  Game g(Game::MakeConfig(s.dir.path), [&](Operation op) {
+    if (op != failure || !fail_prepare) return;
+    fail_prepare = false;
+    // std-exception: style -- Inject allocation failure while preparing the Found retries.
+    throw std::bad_alloc{};
+  });
+  g.apply = false;
+  g.client.LoadSave(s.save);
+  g.client.Connect(s.server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::ResyncReady>() == 1; }));
+  REQUIRE(g.client.InServerRollback());
+  auto preview = g.client.PreviewResync();
+  REQUIRE(preview.status == ap::ResyncPreview::Status::kAvailable);
+  CHECK(preview.to_grant.empty());
+
+  auto before = g.client.Binding().Encode();
+  auto pending_before = g.client.PendingCount();
+  ap::ResyncPreview unavailable;
+  REQUIRE_NOTHROW(unavailable = g.client.Resync());
+  CHECK_FALSE(fail_prepare);
+  CHECK(unavailable.status == ap::ResyncPreview::Status::kUnavailable);
+  CHECK(unavailable.matched.empty());
+  CHECK(unavailable.to_grant.empty());
+  CHECK(unavailable.kept.empty());
+  CHECK(unavailable.unmatched.empty());
+  CHECK(unavailable.warnings.empty());
+  CHECK_EQ(g.client.Binding().Encode(), before);
+  CHECK_EQ(g.client.PendingCount(), pending_before);
+  CHECK(g.client.InServerRollback());
+  CHECK(g.client.PendingItems(1).items.empty());
+  g.Frame();
+  CHECK_EQ(g.Count<ap::event::ServerRollbackResolved>(), 0);
+  CHECK(g.Logged("retry Resync"));
+  CHECK(g.client.PreviewResync().status == ap::ResyncPreview::Status::kAvailable);
+
+  REQUIRE(g.client.Resync().status == ap::ResyncPreview::Status::kAvailable);
+  CHECK_FALSE(g.client.InServerRollback());
+  g.Frame();
+  CHECK_EQ(g.Count<ap::event::ServerRollbackResolved>(), 1);
+  auto held = g.client.HeldItems();
+  REQUIRE_EQ(held.size(), 1);
+  CHECK_EQ(held[0].item.index, -1);
+  CHECK_EQ(held[0].kind, ap::HoldKind::kUnsupported);
+  CHECK_EQ(held[0].reason, "wait for safe point");
+  auto batch = g.client.PendingItems(1);
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kFound);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].location, 1002);
+  REQUIRE(g.client.MarkFound(1002));
+  CHECK(g.client.PendingItems(1).items.empty());
+}
+
+TEST_CASE("fake_resync_keeps_publication_state_for_the_same_held_pickup_mismatch") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  auto room = RoomWith(1);
+  room.items.push_back({.index = 1, .item = 777, .location = 1002, .player = kSelf});
+  fake::Server server(std::move(room));
+  auto save = BoundSave(server, dir.path);
+  save.held = {{.index = 1, .kind = ap::HoldKind::kUnsupported, .reason = "held receipt"}};
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+
+  bool fail_warning = false;
+  int64_t server_item = 777;
+  SUBCASE("published mismatch moves to another index") {}
+  SUBCASE("unpublished mismatch can still be logged") { fail_warning = true; }
+  SUBCASE("changed item at the same index is a new mismatch") { server_item = 778; }
+
+  const bool unpublished = fail_warning;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kReportItemWarning || !fail_warning) return;
+    fail_warning = false;
+    // std-exception: style -- Leave the first mismatch pending when its log event cannot be queued.
+    throw std::bad_alloc{};
+  });
+  g.apply = false;
+  g.client.LoadSave(save);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] {
+    return g.IsConnected() && g.client.Lookup(1002) && g.client.ReceivedItems().size() == 2;
+  }));
+  REQUIRE(g.client.Check(1002, ap::OwnItem::kAlreadyGiven) == ap::CheckResult::kSending);
+  auto warnings = [&] {
+    return std::ranges::count_if(g.events, [](const ap::Event& event) {
+      const auto* log = std::get_if<ap::event::Log>(&event);
+      return log != nullptr && log->text.find("location 1002") != std::string::npos &&
+             log->text.find("501") != std::string::npos;
+    });
+  };
+  g.Frame();
+  REQUIRE_EQ(warnings(), unpublished ? 0 : 1);
+
+  server.WithRoom([server_item](fake::Room& r) {
+    r.items[0].item = 909;
+    r.items[1].item = server_item;
+    if (server_item == 777) std::swap(r.items[0], r.items[1]);
+    r.items[0].index = 0;
+    r.items[1].index = 1;
+  });
+  server.Send(json::array({server.WithRoom([&](fake::Room&) { return server.ReceivedItems(0); })}));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::ResyncReady>() == 1; }));
+  auto preview = g.client.PreviewResync();
+  REQUIRE(preview.status == ap::ResyncPreview::Status::kAvailable);
+  CHECK(std::ranges::any_of(preview.warnings, [](const auto& warning) {
+    return warning.find("location 1002") != std::string::npos;
+  }));
+  auto result = g.client.Resync();
+  REQUIRE(result.status == ap::ResyncPreview::Status::kAvailable);
+  CHECK(result.warnings == preview.warnings);
+
+  auto batch = g.client.PendingItems(2);
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  g.Frame();
+  const auto expected = server_item == 777 ? 1 : 2;
+  CHECK_EQ(warnings(), expected);
+  CHECK(g.Logged("the server's item " + std::to_string(server_item) + " from location 1002"));
+  auto held = g.client.HeldItems();
+  CHECK(std::ranges::any_of(held, [server_item](const ap::HeldItem& entry) {
+    return entry.item.item == server_item && entry.reason == "held receipt";
+  }));
+
+  auto current = g.client.Binding();
+  g.client.LoadSave(current);
+  g.client.PendingItems(2);
+  g.Frame();
+  CHECK_EQ(warnings(), expected + 1);
 }
 
 TEST_CASE("fake_resync_unavailable_with_a_damaged_item_list_cache") {
@@ -1798,6 +1937,671 @@ TEST_CASE("fake_drop_while_live_items_arrive") {
   CHECK(g.Count<ap::event::ServerRollback>() == 0);
 }
 
+TEST_CASE("fake_held_found_survives_offline_reload_and_is_granted_once") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  auto save = BoundSave(server, dir.path);
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+
+  std::optional<ap::SaveBinding> encoded;
+  {
+    Game online(dir.path);
+    online.apply = false;
+    online.client.LoadSave(save);
+    online.client.Connect(server.Url(), "Player");
+    REQUIRE(online.RunUntil([&] {
+      return online.Last<ap::event::Connected>() != nullptr &&
+             online.client.Lookup(1002).has_value();
+    }));
+    REQUIRE(online.client.Check(1002) == ap::CheckResult::kSending);
+    ap::ItemBatch batch;
+    REQUIRE(online.RunUntil([&] {
+      batch = online.client.PendingItems(1);
+      return !batch.items.empty();
+    }));
+    REQUIRE_EQ(batch.items.size(), 1);
+    REQUIRE(batch.mode == ap::ItemBatch::Mode::kFound);
+    REQUIRE(online.client.MarkFoundHeld(1002, ap::HoldKind::kTemporary, "unsafe: 100%"));
+    CHECK_EQ(online.client.PendingCount(), 0);
+    CHECK(online.client.PendingItems(1).items.empty());
+    encoded = ap::SaveBinding::Decode(online.client.Binding().Encode());
+    REQUIRE(encoded);
+  }
+
+  bool fail_grant_record = true;
+  bool fail_confirmation = true;
+  Game offline(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kRecordFoundGrant && fail_grant_record) {
+      fail_grant_record = false;
+      // std-exception: style -- Inject an allocation failure at the Found grant evidence append.
+      throw std::bad_alloc{};
+    }
+    if (op != Operation::kConfirmPickup || !fail_confirmation) return;
+    fail_confirmation = false;
+    // std-exception: style -- Inject an allocation failure at the receipt confirmation append.
+    throw std::bad_alloc{};
+  });
+  offline.apply = false;
+  offline.client.LoadSave(*encoded);
+  auto held = offline.client.HeldItems();
+  REQUIRE_EQ(held.size(), 1);
+  CHECK_EQ(held[0].item.index, -1);
+  CHECK_EQ(held[0].item.location, 1002);
+  CHECK_EQ(held[0].kind, ap::HoldKind::kTemporary);
+  CHECK_EQ(held[0].reason, "unsafe: 100%");
+  auto batch = offline.client.PendingItems(1);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ap::ItemBatch::Mode::kFound);
+  CHECK_EQ(batch.items[0].item, 501);
+  ++offline.granted[{batch.items[0].player, batch.items[0].location}];
+  auto before_report = offline.client.Binding().Encode();
+  REQUIRE_FALSE(offline.client.MarkFound(1002));
+  CHECK_FALSE(fail_grant_record);
+  CHECK_EQ(offline.client.Binding().Encode(), before_report);
+  batch = offline.client.PendingItems(1);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ap::ItemBatch::Mode::kFound);
+  CHECK_EQ(batch.items[0].location, 1002);
+  CHECK_EQ(batch.items[0].item, 501);
+
+  REQUIRE(offline.client.MarkFound(1002));
+  CHECK(offline.client.HeldItems().empty());
+
+  offline.client.Connect(server.Url(), "Player");
+  REQUIRE(offline.RunUntil([&] { return offline.IsConnected(); }));
+  server.Give({{.item = 501, .location = 1002, .player = kSelf}});
+  REQUIRE(offline.RunUntil([&] { return offline.client.ReceivedItems().size() == 1; }));
+  auto before = offline.client.Binding();
+  REQUIRE_EQ(before.pickups.size(), 1);
+  REQUIRE_NOTHROW(batch = offline.client.PendingItems(1));
+  CHECK_FALSE(fail_confirmation);
+  CHECK(batch.items.empty());
+  CHECK_EQ(offline.client.Binding().Encode(), before.Encode());
+  CHECK_FALSE(offline.client.Received(0));
+  offline.Frame();
+  CHECK_EQ(offline.Count<ap::event::PickupsConfirmed>(), 0);
+
+  offline.apply = true;
+  REQUIRE(offline.RunUntil([&] { return offline.client.Received(0); }));
+  offline.Frame();
+  CHECK_EQ(offline.Count<ap::event::PickupsConfirmed>(), 1);
+  const auto* confirmed = offline.Last<ap::event::PickupsConfirmed>();
+  REQUIRE(confirmed);
+  REQUIRE_EQ(confirmed->items.size(), 1);
+  CHECK_EQ(confirmed->items[0].index, 0);
+  CHECK_EQ(confirmed->items[0].item, 501);
+  CHECK(offline.client.Received(0));
+  CHECK(offline.client.Binding().pickups.empty());
+  CHECK(offline.applied.empty());
+  CHECK_EQ((offline.granted[{kSelf, 1002}]), 1);
+  CHECK(offline.NoDuplicates());
+}
+
+TEST_CASE("fake_resync_omission_recovers_only_from_logged_checks_or_redelivery") {
+  TempDir const dir;
+  auto room = RoomWith(0);
+  room.items.push_back({.item = 501, .location = 1002, .player = kSelf});
+  fake::Server server(std::move(room));
+  auto save = BoundSave(server, dir.path);
+  save.held = {{.index = 0, .kind = ap::HoldKind::kTemporary, .reason = "old indexed hold"}};
+
+  bool logged = true;
+  bool grant_offline = false;
+  SUBCASE("grant the logged pickup before its server receipt") { grant_offline = true; }
+  SUBCASE("the receipt arrives before the logged pickup is granted") { grant_offline = false; }
+  SUBCASE("no logged pickup can be granted speculatively") { logged = false; }
+  if (logged) {
+    ap::CheckLog log;
+    ap::LogOwner const owner{
+        .seed = save.seed, .slot = save.slot, .slot_name = save.slot_name, .save_id = {}};
+    auto path = dir.path / ap::CheckLog::SlotFileName(save.seed, save.slot);
+    auto result = log.Open(path, owner);
+    REQUIRE((result == ap::CheckLog::OpenResult::kCreated ||
+             result == ap::CheckLog::OpenResult::kOpened));
+    REQUIRE(log.AppendCheck(1002, "2026-12-21T18:00:00Z", "test"));
+  }
+
+  server.WithRoom([](fake::Room& current) { current.items.clear(); });
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+  {
+    Game online(dir.path);
+    online.apply = false;
+    online.client.LoadSave(save);
+    online.client.Connect(server.Url(), "Player");
+    REQUIRE(online.RunUntil([&] {
+      return online.Count<ap::event::ResyncReady>() == 1 && online.client.Lookup(1002).has_value();
+    }));
+    auto plan = online.client.Resync();
+    REQUIRE(plan.status == ap::ResyncPreview::Status::kAvailable);
+    CHECK(plan.to_grant.empty());
+    REQUIRE(online.client.PendingItems(1).items.empty());
+    auto stored = ap::SaveBinding::Decode(online.client.Binding().Encode());
+    REQUIRE(stored);
+    CHECK(stored->held.empty());
+    save = std::move(*stored);
+  }
+
+  Game reloaded(dir.path);
+  reloaded.apply = grant_offline;
+  reloaded.client.LoadSave(save);
+  REQUIRE(reloaded.client.Lookup(1002));
+  CHECK_EQ(reloaded.client.PendingCount(), logged ? 1 : 0);
+  reloaded.Frame();
+  CHECK_EQ((reloaded.granted[{kSelf, 1002}]), grant_offline ? 1 : 0);
+  CHECK(reloaded.applied.empty());
+
+  reloaded.apply = false;
+  reloaded.client.Connect(server.Url(), "Player");
+  REQUIRE(reloaded.RunUntil([&] { return reloaded.Last<ap::event::Connected>() != nullptr; }));
+  server.Give({{.item = 501, .location = 1002, .player = kSelf}});
+  REQUIRE(reloaded.RunUntil([&] { return reloaded.client.ReceivedItems().size() == 1; }));
+  reloaded.apply = true;
+  REQUIRE(reloaded.RunUntil([&] { return reloaded.client.Received(0); }));
+  reloaded.Frame();
+  CHECK_EQ((reloaded.granted[{kSelf, 1002}]), 1);
+  CHECK_EQ(reloaded.applied.size(), grant_offline ? 0 : 1);
+  CHECK_EQ(reloaded.Count<ap::event::PickupsConfirmed>(), grant_offline ? 1 : 0);
+  CHECK(reloaded.NoDuplicates());
+}
+
+TEST_CASE("fake_already_given_after_cold_load_clears_only_its_indexed_found_hold") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  auto save = BoundSave(server, dir.path);
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+
+  {
+    Game online(dir.path);
+    online.apply = false;
+    online.client.LoadSave(save);
+    online.client.Connect(server.Url(), "Player");
+    REQUIRE(online.RunUntil([&] {
+      return online.Last<ap::event::Connected>() != nullptr &&
+             online.client.Lookup(1002).has_value();
+    }));
+    REQUIRE(online.client.Check(1002) == ap::CheckResult::kSending);
+    ap::ItemBatch batch;
+    REQUIRE(online.RunUntil([&] {
+      batch = online.client.PendingItems(1);
+      return !batch.items.empty();
+    }));
+    REQUIRE(batch.mode == ap::ItemBatch::Mode::kFound);
+    REQUIRE(online.client.MarkFoundHeld(1002, ap::HoldKind::kTemporary, "unsafe"));
+
+    server.Give({{.item = 501, .location = 1002, .player = kSelf}, FromOther(2001, 71)});
+    REQUIRE(online.RunUntil([&] { return online.client.ReceivedItems().size() == 2; }));
+    REQUIRE(online.RunUntil([&] {
+      batch = online.client.PendingItems(2);
+      return !batch.items.empty();
+    }));
+    REQUIRE_EQ(batch.items.size(), 1);
+    REQUIRE_EQ(batch.items[0].index, 1);
+    REQUIRE(online.client.MarkHeld(1, ap::HoldKind::kUnsupported, "unrelated"));
+    auto saved = ap::SaveBinding::Decode(online.client.Binding().Encode());
+    REQUIRE(saved);
+    REQUIRE_EQ(saved->held.size(), 2);
+    CHECK(saved->held_found.empty());
+    save = std::move(*saved);
+  }
+
+  REQUIRE(fs::remove(dir.path / ap::ItemListCache::FileName(save.seed, save.slot)));
+  {
+    bool fail_record = true;
+    Game offline(Game::MakeConfig(dir.path), [&](Operation op) {
+      if (op != Operation::kRecordPickupEvidence || !fail_record) return;
+      fail_record = false;
+      // std-exception: style -- Inject allocation failure at the native grant evidence append.
+      throw std::bad_alloc{};
+    });
+    offline.apply = false;
+    offline.client.LoadSave(save);
+    CHECK(offline.client.ReceivedItems().empty());
+    REQUIRE(offline.client.Lookup(1002));
+    REQUIRE(offline.client.Check(1002, ap::OwnItem::kAlreadyGiven) ==
+            ap::CheckResult::kRetryGrantReport);
+    CHECK_FALSE(fail_record);
+    CHECK(offline.client.Collected(1002));
+    CHECK_EQ(offline.client.Binding().Encode(), save.Encode());
+    // Repeat only the report for the native grant before polling for items.
+    REQUIRE(offline.client.Check(1002, ap::OwnItem::kAlreadyGiven) ==
+            ap::CheckResult::kSavedOffline);
+    auto saved = ap::SaveBinding::Decode(offline.client.Binding().Encode());
+    REQUIRE(saved);
+    REQUIRE_EQ(saved->pickups.size(), 1);
+    CHECK_EQ(saved->pickups[0].location, 1002);
+    save = std::move(*saved);
+  }
+
+  bool fail_publication = true;
+  Game reopened(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kPublishPickupConfirmation || !fail_publication) return;
+    fail_publication = false;
+    // std-exception: style -- Inject allocation failure at the public confirmation event append.
+    throw std::bad_alloc{};
+  });
+  reopened.apply = false;
+  ++reopened.granted[{kSelf, 1002}];  // the native grant reported twice above
+  reopened.client.LoadSave(save);
+  reopened.client.Connect(server.Url(), "Player");
+  REQUIRE(reopened.RunUntil([&] { return reopened.IsConnected(); }));
+  reopened.client.RetryHeld();
+  ap::ItemBatch batch;
+  REQUIRE(reopened.RunUntil([&] {
+    batch = reopened.client.PendingItems(2);
+    return !batch.items.empty();
+  }));
+  CHECK_FALSE(fail_publication);
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].index, 1);
+  CHECK(reopened.client.Received(0));
+  REQUIRE(reopened.client.MarkApplied(1));
+  CHECK(reopened.client.Binding().pickups.empty());
+  reopened.Frame();
+  CHECK_EQ(reopened.Count<ap::event::PickupsConfirmed>(), 0);
+  CHECK(reopened.client.PendingItems(2).items.empty());
+  reopened.Frame();
+  CHECK_EQ(reopened.Count<ap::event::PickupsConfirmed>(), 1);
+  const auto* confirmed = reopened.Last<ap::event::PickupsConfirmed>();
+  REQUIRE(confirmed);
+  REQUIRE_EQ(confirmed->items.size(), 1);
+  CHECK_EQ(confirmed->items[0].index, 0);
+  CHECK_EQ(confirmed->items[0].location, 1002);
+  CHECK_EQ((reopened.granted[{kSelf, 1002}]), 1);
+
+  auto saved = ap::SaveBinding::Decode(reopened.client.Binding().Encode());
+  REQUIRE(saved);
+  reopened.client.LoadSave(*saved);
+  reopened.client.RetryHeld();
+  CHECK(reopened.client.PendingItems(2).items.empty());
+  reopened.Frame();
+  CHECK_EQ(reopened.Count<ap::event::PickupsConfirmed>(), 1);
+}
+
+TEST_CASE("fake_early_pickup_confirmation_survives_event_publication_failure") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+  bool fail_publication = true;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kPublishPickupConfirmation || !fail_publication) return;
+    fail_publication = false;
+    // std-exception: style -- Inject allocation failure at the public confirmation event append.
+    throw std::bad_alloc{};
+  });
+  g.client.LoadSave(BoundSave(server, dir.path));
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.IsConnected() && g.client.Lookup(1002); }));
+  REQUIRE(g.client.Check(1002) == ap::CheckResult::kSending);
+  REQUIRE(g.RunUntil([&] { return g.granted.contains({kSelf, 1002}); }));
+
+  g.apply = false;
+  server.Give({{.item = 501, .location = 1002, .player = kSelf}});
+  REQUIRE(g.RunUntil([&] { return g.client.ReceivedItems().size() == 1; }));
+  ap::ItemBatch batch;
+  REQUIRE_NOTHROW(batch = g.client.PendingItems(1));
+  CHECK_FALSE(fail_publication);
+  CHECK(batch.items.empty());
+  CHECK(g.client.Received(0));
+  CHECK(g.client.Binding().pickups.empty());
+  g.Frame();
+  CHECK_EQ(g.Count<ap::event::PickupsConfirmed>(), 0);
+
+  bool load_other_save = false;
+  SUBCASE("publish the retained receipt once") {}
+  SUBCASE("discard the receipt when another save replaces its binding") { load_other_save = true; }
+  if (load_other_save) {
+    ap::SaveBinding other = g.client.Binding();
+    other.save_id = "other-save";
+    g.client.LoadSave(other);
+  }
+  g.apply = true;
+  g.Frame();
+  g.Frame();
+  g.Frame();
+  CHECK_EQ(g.Count<ap::event::PickupsConfirmed>(), load_other_save ? 0 : 1);
+  CHECK_EQ((g.granted[{kSelf, 1002}]), 1);
+  CHECK(g.applied.empty());
+}
+
+TEST_CASE("fake_already_given_before_first_receipt_poll_preserves_the_found_hold") {
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  auto save = BoundSave(server, dir.path);
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+
+  Game g(dir.path);
+  g.apply = false;
+  g.client.LoadSave(save);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] {
+    return g.Last<ap::event::Connected>() != nullptr && g.client.Lookup(1002).has_value();
+  }));
+  REQUIRE(g.client.Check(1002) == ap::CheckResult::kSending);
+  ap::ItemBatch batch;
+  REQUIRE(g.RunUntil([&] {
+    batch = g.client.PendingItems(1);
+    return !batch.items.empty();
+  }));
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kFound);
+  REQUIRE(g.client.MarkFoundHeld(1002, ap::HoldKind::kUnsupported, "held before receipt"));
+
+  server.Give({{.item = 777, .location = 1002, .player = kSelf}});
+  REQUIRE(g.RunUntil([&] { return g.client.ReceivedItems().size() == 1; }));
+  REQUIRE(g.client.Check(1002, ap::OwnItem::kAlreadyGiven) == ap::CheckResult::kSending);
+  REQUIRE(g.RunUntil([&] {
+    CHECK(g.client.PendingItems(2).items.empty());
+    return g.client.Binding().held.size() == 1;
+  }));
+  auto saved = ap::SaveBinding::Decode(g.client.Binding().Encode());
+  REQUIRE(saved);
+  REQUIRE_EQ(saved->pickups.size(), 1);
+  CHECK_EQ(saved->pickups[0].item, 501);
+  g.client.LoadSave(*saved);
+  REQUIRE(g.RunUntil([&] {
+    batch = g.client.PendingItems(2);
+    return !batch.items.empty();
+  }));
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].item, 777);
+  auto held = g.client.HeldItems();
+  REQUIRE_EQ(held.size(), 1);
+  CHECK_EQ(held[0].kind, ap::HoldKind::kUnsupported);
+  CHECK_EQ(held[0].reason, "held before receipt");
+  REQUIRE(g.client.MarkApplied(0));
+  CHECK(g.client.PendingItems(2).items.empty());
+}
+
+TEST_CASE("fake_verified_already_given_mismatch_warns_and_keeps_the_server_retry") {
+  TempDir const dir;
+  auto room = RoomWith(0);
+  room.items.push_back({.item = 777, .location = 1002, .player = kSelf});
+  fake::Server server(std::move(room));
+  auto save = BoundSave(server, dir.path);
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+  save.held = {{.index = 0, .kind = ap::HoldKind::kUnsupported, .reason = "previous Found hold"}};
+
+  using Operation = ap::ClientTestAccess::Operation;
+  bool fail_warning = false;
+  bool change_save = false;
+  SUBCASE("diagnostic sent") { fail_warning = false; }
+  SUBCASE("diagnostic publication retries after a failed allocation") { fail_warning = true; }
+  SUBCASE("a pending diagnostic does not survive changing saves") {
+    fail_warning = true;
+    change_save = true;
+  }
+  int failures = 0;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kReportItemWarning || !fail_warning || failures != 0) return;
+    ++failures;
+    // std-exception: style -- Inject an allocation failure at the mismatch diagnostic enqueue.
+    throw std::bad_alloc{};
+  });
+  g.apply = false;
+  g.client.LoadSave(save);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] {
+    return g.Last<ap::event::Connected>() != nullptr && g.client.Lookup(1002).has_value() &&
+           g.client.ReceivedItems().size() == 1;
+  }));
+  REQUIRE_EQ(g.client.Lookup(1002)->item, 501);
+  REQUIRE_EQ(g.client.ReceivedItems()[0].item, 777);
+  REQUIRE(g.client.Check(1002, ap::OwnItem::kAlreadyGiven) == ap::CheckResult::kSending);
+  g.Frame();
+  CHECK_EQ(g.Logged("the server's item 777 from location 1002"), !fail_warning);
+  REQUIRE_EQ(g.client.Binding().pickups.size(), 1);
+  CHECK_EQ(g.client.Binding().pickups[0].item, 501);
+  auto held = g.client.HeldItems();
+  REQUIRE_EQ(held.size(), 1);
+  CHECK_EQ(held[0].kind, ap::HoldKind::kUnsupported);
+  CHECK_EQ(held[0].reason, "previous Found hold");
+
+  if (change_save) {
+    save.save_id = "other-save";
+    g.client.LoadSave(save);
+    g.client.PendingItems(2);
+    g.Frame();
+    CHECK_EQ(failures, 1);
+    CHECK_FALSE(g.Logged("the server's item 777 from location 1002"));
+    return;
+  }
+
+  ap::ItemBatch batch;
+  REQUIRE(g.RunUntil([&] {
+    batch = g.client.PendingItems(2);
+    return !batch.items.empty();
+  }));
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].item, 777);
+  g.Frame();
+  CHECK(g.Logged("the server's item 777 from location 1002"));
+  REQUIRE(g.client.MarkHeld(0, ap::HoldKind::kUnsupported, "previous Found hold"));
+  CHECK(g.client.PendingItems(2).items.empty());
+  CHECK_EQ(g.client.Binding().pickups.size(), 1);
+  g.client.RetryHeld();
+  batch = g.client.PendingItems(2);
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].item, 777);
+  REQUIRE(g.client.MarkApplied(0));
+  CHECK(g.client.Binding().pickups.empty());
+  g.client.RetryHeld();
+  CHECK(g.client.PendingItems(2).items.empty());
+  g.Frame();
+  CHECK_EQ(failures, fail_warning ? 1 : 0);
+  CHECK_EQ(
+      std::ranges::count_if(g.events,
+                            [](const ap::Event& event) {
+                              const auto* note = std::get_if<ap::event::Log>(&event);
+                              return note != nullptr &&
+                                     note->text.find("the server's item 777 from location 1002") !=
+                                         std::string::npos;
+                            }),
+      1);
+}
+
+TEST_CASE("fake_unpublished_held_mismatch_warning_survives_applying_the_retry") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  auto room = RoomWith(0);
+  room.items.push_back({.item = 777, .location = 1002, .player = kSelf});
+  fake::Server server(std::move(room));
+  auto save = BoundSave(server, dir.path);
+  save.held = {{.index = 0, .kind = ap::HoldKind::kUnsupported, .reason = "held receipt"}};
+  save.pickups = {{.player = kSelf, .location = 1002, .item = 501}};
+  bool fail_warning = true;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kReportItemWarning || !fail_warning) return;
+    fail_warning = false;
+    // std-exception: style -- Fail publication in the pull that offers the retry.
+    throw std::bad_alloc{};
+  });
+  g.apply = false;
+  g.client.LoadSave(save);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.IsConnected() && g.client.ReceivedItems().size() == 1; }));
+  g.apply = true;
+  REQUIRE(g.RunUntil([&] { return g.client.Received(0); }));
+  CHECK_FALSE(fail_warning);
+  CHECK(g.client.HeldItems().empty());
+  CHECK(g.client.Binding().pickups.empty());
+  CHECK_EQ((g.granted[{kSelf, 1002}]), 1);
+  CHECK_FALSE(g.Logged("the server's item 777 from location 1002"));
+
+  bool change_save = false;
+  SUBCASE("publish once after the retry was applied") {}
+  SUBCASE("do not publish to a freshly loaded save") { change_save = true; }
+  if (change_save) {
+    auto current = g.client.Binding();
+    current.save_id = "other-save";
+    g.client.LoadSave(current);
+  }
+
+  g.Frame();
+  g.Frame();
+  g.Frame();
+  CHECK_EQ(
+      std::ranges::count_if(g.events,
+                            [](const ap::Event& event) {
+                              const auto* log = std::get_if<ap::event::Log>(&event);
+                              return log != nullptr &&
+                                     log->text.find("the server's item 777 from location 1002") !=
+                                         std::string::npos;
+                            }),
+      change_save ? 0 : 1);
+  CHECK_EQ((g.granted[{kSelf, 1002}]), 1);
+  CHECK(g.NoDuplicates());
+}
+
+TEST_CASE("fake_native_grant_recording_failure_leaves_hold_and_allows_retry") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  auto room = RoomWith(0);
+  room.items.push_back({.item = 777, .location = 1002, .player = kSelf});
+  fake::Server server(std::move(room));
+  auto save = BoundSave(server, dir.path);
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationChecks" && HasLocation(command, 1002);
+  });
+  save.held = {{.index = 0, .kind = ap::HoldKind::kUnsupported, .reason = "held receipt"}};
+
+  bool fail_record = true;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kRecordPickupEvidence || !fail_record) return;
+    fail_record = false;
+    // std-exception: style -- Inject allocation failure before appending the grant evidence.
+    throw std::bad_alloc{};
+  });
+  g.apply = false;
+  g.client.LoadSave(save);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] {
+    return g.Last<ap::event::Connected>() != nullptr && g.client.Lookup(1002) &&
+           g.client.ReceivedItems().size() == 1;
+  }));
+
+  REQUIRE(g.client.Check(1002, ap::OwnItem::kAlreadyGiven) == ap::CheckResult::kRetryGrantReport);
+  CHECK_FALSE(fail_record);
+  CHECK(g.client.Collected(1002));
+  CHECK(g.client.Binding().pickups.empty());
+  auto held = g.client.HeldItems();
+  REQUIRE_EQ(held.size(), 1);
+  CHECK_EQ(held[0].kind, ap::HoldKind::kUnsupported);
+  CHECK_EQ(held[0].reason, "held receipt");
+  g.Frame();
+  CHECK(g.Logged("repeat Check with kAlreadyGiven"));
+  g.client.Say("grant failure barrier");
+  REQUIRE(g.RunUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1002), 0);
+
+  REQUIRE(g.client.Check(1002, ap::OwnItem::kAlreadyGiven) == ap::CheckResult::kSending);
+  REQUIRE(g.RunUntil([&] { return ChecksSent(server, 1002) == 1; }));
+  auto persisted = g.client.Binding();
+  REQUIRE_EQ(persisted.pickups.size(), 1);
+  CHECK_EQ(persisted.pickups[0].item, 501);
+  auto batch = g.client.PendingItems(2);
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].item, 777);
+  REQUIRE(g.client.MarkApplied(0));
+  CHECK(g.client.PendingItems(2).items.empty());
+}
+
+TEST_CASE("fake_failed_retry_request_leaves_mixed_holds_undue_until_retry_succeeds") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server server(RoomWith(1));
+  auto save = BoundSave(server, dir.path);
+  save.held = {{.index = 0, .kind = ap::HoldKind::kTemporary, .reason = "indexed hold"}};
+  save.held_found = {{.item = {.index = -1, .item = 501, .location = 1002, .player = kSelf},
+                      .kind = ap::HoldKind::kTemporary,
+                      .reason = "first found hold"},
+                     {.item = {.index = -1, .item = 503, .location = 1004, .player = kSelf},
+                      .kind = ap::HoldKind::kTemporary,
+                      .reason = "second found hold"}};
+  auto stored = ap::SaveBinding::Decode(save.Encode());
+  REQUIRE(stored);
+
+  int prepares_until_failure = 0;
+  int injected_failures = 0;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kPrepareFoundRetry || prepares_until_failure == 0) return;
+    --prepares_until_failure;
+    if (prepares_until_failure != 0) return;
+
+    ++injected_failures;
+    // std-exception: style -- Inject an allocation failure before staging the second Found item.
+    throw std::bad_alloc{};
+  });
+  g.apply = false;
+  g.client.LoadSave(*stored);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] {
+    return g.Last<ap::event::Connected>() != nullptr && g.client.ReceivedItems().size() == 1;
+  }));
+
+  ap::ItemBatch batch;
+  REQUIRE(g.RunUntil([&] {
+    batch = g.client.PendingItems(3);
+    return !batch.items.empty();
+  }));
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kFound);
+  REQUIRE_EQ(batch.items.size(), 2);
+  REQUIRE(g.client.MarkFoundHeld(1002, ap::HoldKind::kTemporary, "first found hold"));
+  REQUIRE(g.client.MarkFoundHeld(1004, ap::HoldKind::kTemporary, "second found hold"));
+  REQUIRE(g.RunUntil([&] {
+    batch = g.client.PendingItems(3);
+    return !batch.items.empty();
+  }));
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  REQUIRE(g.client.MarkHeld(0, ap::HoldKind::kTemporary, "indexed hold"));
+  CHECK_EQ(g.client.PendingCount(), 0);
+  auto before = g.client.Binding().Encode();
+
+  prepares_until_failure = 2;
+  CHECK_NOTHROW(g.client.RetryHeld());
+  CHECK_EQ(injected_failures, 1);
+  CHECK_EQ(g.client.PendingCount(), 0);
+  CHECK(g.client.PendingItems(3).items.empty());
+  CHECK_EQ(g.client.Binding().Encode(), before);
+  g.Frame();
+  CHECK_EQ(g.client.HeldItems().size(), 3);
+  CHECK(g.Logged("could not queue held Archipelago item retries"));
+
+  g.client.RetryHeld();
+  batch = g.client.PendingItems(3);
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kFound);
+  REQUIRE_EQ(batch.items.size(), 2);
+  CHECK_EQ(batch.items[0].location, 1002);
+  CHECK_EQ(batch.items[1].location, 1004);
+  REQUIRE(g.client.MarkFound(1002));
+  REQUIRE(g.client.MarkFound(1004));
+  batch = g.client.PendingItems(3);
+  REQUIRE(batch.mode == ap::ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].index, 0);
+  REQUIRE(g.client.MarkApplied(0));
+  CHECK(g.client.PendingItems(3).items.empty());
+}
+
 TEST_CASE("fake_drop_between_location_checks_and_the_reply") {
   TempDir const dir;
   fake::Server server(RoomWith(0));
@@ -1823,8 +2627,8 @@ TEST_CASE("fake_drop_between_location_checks_and_the_reply") {
   // The scout answer is in once Lookup() knows the location.
   CHECK(g.RunUntil([&] { return g.client.Lookup(1002).has_value(); }));
 
-  g.client.Check(1001);
-  g.client.Check(1002);  // own world: offered at once as Found
+  (void)g.client.Check(1001);
+  (void)g.client.Check(1002);  // own world: offered at once as Found
   g.client.Goal();
 
   CHECK(g.RunUntil([&] { return dropped && g.IsConnected() && server.Connections() == 3; }));
@@ -1867,7 +2671,7 @@ TEST_CASE("fake_drop_before_the_server_processes_checks") {
   g.client.Connect(server.Url(), "Player");
   CHECK(g.RunUntil([&] { return g.client.Lookup(1003).has_value(); }));
 
-  g.client.Check(1003);
+  (void)g.client.Check(1003);
 
   CHECK(g.RunUntil([&] { return g.Count<ap::event::CheckConfirmed>() == 1; }));
   CHECK(server.WithRoom([](fake::Room& r) { return r.checked.count(1003) == 1; }));
@@ -1888,7 +2692,7 @@ TEST_CASE("fake_found_item_gives_way_to_the_server_entry") {
   CHECK(g.RunUntil([&] { return g.client.Lookup(1004).has_value(); }));
 
   g.apply = false;  // the game is busy (a cutscene)
-  g.client.Check(1004);
+  (void)g.client.Check(1004);
   CHECK(fake::WaitUntil(
       [&] { return server.WithRoom([](fake::Room& r) { return r.items.size(); }) == 1; }));
   g.RunFor(std::chrono::milliseconds(300));
@@ -1914,7 +2718,7 @@ TEST_CASE("fake_drop_during_connect") {
 
   Game g(dir.path);
   g.client.LoadSave(ap::SaveBinding::Create());
-  g.client.Check(1001);
+  (void)g.client.Check(1001);
   g.client.Connect(server.Url(), "Player");
 
   CHECK(g.RunUntil([&] { return g.applied.size() == 3; }, std::chrono::seconds(20)));
@@ -1933,7 +2737,7 @@ TEST_CASE("fake_drop_while_a_bind_is_proposed") {
   g.bind = Game::Bind::kIgnore;
   auto save = ap::SaveBinding::Create();
   g.client.LoadSave(save);
-  g.client.Check(1001);
+  (void)g.client.Check(1001);
   g.client.Connect(server.Url(), "Player");
 
   REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));

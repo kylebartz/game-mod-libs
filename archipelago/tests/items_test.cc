@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -321,6 +323,728 @@ TEST_CASE("pickup_is_granted_once_and_the_server_entry_is_absorbed") {
   CHECK((t.TakeAbsorbed().empty() && t.TakeWarnings().empty()));
   CHECK_EQ(t.Pending(), 0);
   CHECK(!t.Found(500, 9, 1, 0));  // the save has the server's entry now
+}
+
+TEST_CASE("held_found_items_keep_later_deliveries_flowing") {
+  auto t = Connected(SaveAfter({1, 2}, 2), {1, 2});
+  REQUIRE(t.Found(500, 9, 1, 1));
+  REQUIRE(t.Found(501, 9, 1, 2));
+
+  auto batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 2);
+  CHECK_FALSE(t.MarkHeld(batch.items[0].index, HoldKind::kTemporary, "unsafe"));
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "unsafe"));
+  REQUIRE(t.MarkFoundHeld(501, HoldKind::kUnsupported, "another reason"));
+  CHECK_EQ(t.Pending(), 0);
+
+  std::vector<Item> later{Own(2, 9, 502)};
+  t.OnReceived(2, later);
+  batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].location, 502);
+  REQUIRE(t.MarkApplied(2));
+
+  auto saved = SaveBinding::Decode(t.Binding().Encode());
+  REQUIRE(saved);
+  t.Load(*saved);
+  batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 2);
+  CHECK(batch.mode == ItemBatch::Mode::kFound);
+  CHECK_EQ(batch.items[0].location, 500);
+  CHECK_EQ(batch.items[1].location, 501);
+  CHECK_EQ(batch.items[1].flags, 2);
+  REQUIRE(t.MarkFound(500));  // retry before receipt
+  REQUIRE(t.MarkFoundHeld(501, HoldKind::kUnsupported, "-"));
+
+  std::vector<Item> receipts{Own(3, 9, 500), Own(4, 9, 501), Own(5, 10, 503)};
+  t.OnReceived(3, receipts);
+  batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].index, 5);
+  CHECK(t.Binding().Received(3));
+  CHECK_FALSE(t.Binding().Received(4));
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+  CHECK_EQ(t.Binding().held[0].reason, "-");
+  REQUIRE(t.MarkApplied(5));
+
+  saved = SaveBinding::Decode(t.Binding().Encode());
+  REQUIRE(saved);
+  REQUIRE_EQ(saved->held.size(), 1);
+  CHECK_EQ(saved->held[0].reason, "-");
+  t.Load(*saved);
+  t.RetryHeld();  // retry after receipt
+  batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ItemBatch::Mode::kRetry);
+  CHECK_EQ(batch.items[0].location, 501);
+  REQUIRE(t.MarkApplied(4));
+  CHECK(t.Take(2).items.empty());
+}
+
+TEST_CASE("due_found_yields_to_its_receipt_behind_an_earlier_entry") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 9, 1, 1));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "unsafe"));
+  t.RetryHeld();
+
+  std::vector<Item> entries{Own(1, 12, 501), Own(2, 8, 500), Own(3, 10, 502)};
+  t.OnReceived(1, entries);
+  CHECK_EQ(t.Pending(), 3);
+  auto batch = t.Take(3);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].index, 1);
+  REQUIRE(t.MarkApplied(1));
+
+  batch = t.Take(3);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ItemBatch::Mode::kRetry);
+  CHECK_EQ(batch.items[0].index, 2);
+  CHECK_EQ(batch.items[0].item, 8);
+  CHECK_FALSE(t.Binding().Received(2));
+  REQUIRE(t.MarkApplied(2));
+  batch = t.Take(3);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].index, 3);
+}
+
+TEST_CASE("cached_receipt_blocks_a_held_found_retry_until_the_server_is_live") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 9, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "unsafe"));
+
+  auto saved = SaveBinding::Decode(t.Binding().Encode());
+  REQUIRE(saved);
+  ItemTracker offline;
+  offline.Load(*saved);
+  auto list = Packet(0, {1});
+  list.push_back(Own(1, 8, 500));
+  offline.UseCachedList(list);
+  CHECK_EQ(offline.Pending(), 0);
+  CHECK(offline.Take(1).items.empty());
+
+  offline.OnConnected();
+  offline.OnReceived(0, list);
+  auto batch = offline.Take(1);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ItemBatch::Mode::kRetry);
+  CHECK_EQ(batch.items[0].item, 8);
+  CHECK_EQ(offline.Binding().held.at(0).reason, "unsafe");
+  REQUIRE(offline.MarkApplied(1));
+  CHECK(offline.Take(1).items.empty());
+}
+
+TEST_CASE("held_found_waits_through_rollback_and_resync_matches_by_location") {
+  auto t = Connected(SaveAfter({1, 2}, 2), {1, 2});
+  REQUIRE(t.Found(500, 9, 1, 1));
+  REQUIRE(t.Found(501, 9, 1, 2));
+  REQUIRE_EQ(t.Take(2).items.size(), 2);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "wait"));
+  REQUIRE(t.MarkFoundHeld(501, HoldKind::kUnsupported, "unsupported"));
+
+  std::vector<Item> restored{Own(0, 8, 500)};
+  t.OnReceived(0, restored);
+  REQUIRE(t.RolledBack());
+  t.RetryHeld();
+  CHECK_EQ(t.Pending(), 0);
+  CHECK(t.Take(2).items.empty());
+
+  auto plan = gml::archipelago::PlanResync(t.Binding(), Packet(0, {1, 2}), restored);
+  REQUIRE(plan.preview.status == gml::archipelago::ResyncPreview::Status::kAvailable);
+  REQUIRE_EQ(plan.preview.to_grant.size(), 1);
+  CHECK_EQ(plan.preview.to_grant[0].item, 8);  // the server's placement is authoritative
+  REQUIRE_EQ(plan.binding.held.size(), 1);
+  CHECK_EQ(plan.binding.held[0].reason, "wait");
+  REQUIRE_EQ(plan.binding.held_found.size(), 1);
+  CHECK_EQ(plan.binding.held_found[0].item.location, 501);
+  CHECK_EQ(plan.binding.held_found[0].reason, "unsupported");
+
+  t.Load(std::move(plan.binding));
+  auto batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].location, 501);
+  REQUIRE(t.MarkFound(501));
+  batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ItemBatch::Mode::kRetry);
+  CHECK_EQ(batch.items[0].item, 8);
+  REQUIRE(t.MarkApplied(0));
+  CHECK(t.Take(2).items.empty());
+}
+
+TEST_CASE("game_given_pickup_clears_an_unreceived_found_hold") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 9, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "-"));
+  REQUIRE(t.GivenByGame(500, 9));
+
+  t.RetryHeld();
+  CHECK(t.Take(1).items.empty());
+  CHECK(t.Binding().held_found.empty());
+  std::vector<Item> receipt{Own(1, 9, 500)};
+  t.OnReceived(1, receipt);
+  CHECK(t.Take(1).items.empty());
+  CHECK(t.Binding().Received(1));
+  REQUIRE_EQ(t.TakeAbsorbed().size(), 1);
+}
+
+TEST_CASE("game_given_pickup_clears_a_matching_indexed_found_hold") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 9, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "unsafe"));
+
+  std::vector<Item> receipt{Own(1, 9, 500)};
+  t.OnReceived(1, receipt);
+  CHECK(t.Take(1).items.empty());
+  CHECK_FALSE(t.Binding().Received(1));
+  REQUIRE(t.GivenByGame(500, 8));
+  CHECK_EQ(t.Binding().pickups.size(), 1);
+  CHECK_FALSE(t.Binding().Received(1));
+  REQUIRE_EQ(t.TakeWarnings().size(), 1);
+  int64_t game_item = 0;
+  SUBCASE("matching item") { game_item = 9; }
+  SUBCASE("unknown item") { game_item = 0; }
+  REQUIRE(t.GivenByGame(500, game_item));
+  CHECK(t.TakeWarnings().empty());
+  t.RetryHeld();
+  CHECK(t.Take(1).items.empty());
+  CHECK(t.Binding().Received(1));
+}
+
+TEST_CASE("unverified_already_given_evidence_checks_the_item_of_an_indexed_hold") {
+  auto online = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(online.Found(500, 9, 1, 0));
+  REQUIRE_EQ(online.Take(1).items.size(), 1);
+  REQUIRE(online.MarkFoundHeld(500, HoldKind::kTemporary, "unsafe"));
+  auto list = Packet(0, {1});
+  list.push_back(Own(1, 9, 500));
+  online.OnReceived(0, list);
+  REQUIRE(online.Take(1).items.empty());
+  REQUIRE_EQ(online.Binding().held.size(), 1);
+
+  ItemTracker offline;
+  offline.Load(online.Binding());
+  int64_t item = 0;
+  SUBCASE("unknown placement matches the receipt") { item = 0; }
+  SUBCASE("a known different item still leaves the receipt due") { item = 8; }
+  REQUIRE(offline.GivenByGame(500, item));
+
+  auto saved = SaveBinding::Decode(offline.Binding().Encode());
+  REQUIRE(saved);
+  ItemTracker reopened;
+  reopened.Load(*saved);
+  reopened.OnConnected();
+  reopened.OnReceived(0, list);
+  auto batch = reopened.Take(1);
+  if (item == 0) {
+    CHECK(reopened.Binding().pickups.empty());
+    CHECK(batch.items.empty());
+    CHECK(reopened.Binding().Received(1));
+    REQUIRE_EQ(reopened.TakeAbsorbed().size(), 1);
+    CHECK(reopened.TakeWarnings().empty());
+  } else {
+    REQUIRE_EQ(batch.items.size(), 1);
+    CHECK_EQ(batch.items[0].item, 9);
+    CHECK_FALSE(reopened.Binding().Received(1));
+    CHECK(reopened.TakeAbsorbed().empty());
+    REQUIRE_EQ(reopened.TakeWarnings().size(), 1);
+    REQUIRE_EQ(reopened.Binding().pickups.size(), 1);
+    REQUIRE(reopened.MarkApplied(1));
+    CHECK(reopened.Binding().pickups.empty());
+    CHECK(reopened.Take(1).items.empty());
+  }
+}
+
+TEST_CASE("resync_preserves_a_converted_found_hold_when_already_given_differs") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 9, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kUnsupported, "unsupported after pickup"));
+  auto old = Packet(0, {1});
+  old.push_back(Own(1, 9, 500));
+  t.OnReceived(0, old);
+  REQUIRE(t.Take(1).items.empty());
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+
+  auto server = Packet(0, {1});
+  server.push_back(Own(1, 8, 500));
+  t.OnReceived(0, server);
+  REQUIRE(t.RolledBack());
+  int64_t game_item = 0;
+  SUBCASE("different item") { game_item = 7; }
+  SUBCASE("matching item") { game_item = 8; }
+  SUBCASE("unknown item") { game_item = 0; }
+  REQUIRE(t.GivenByGame(500, game_item));
+
+  auto plan = gml::archipelago::PlanResync(t.Binding(), old, server);
+  REQUIRE(plan.preview.status == gml::archipelago::ResyncPreview::Status::kAvailable);
+  if (game_item == 7) {
+    REQUIRE_EQ(plan.binding.pickups.size(), 1);
+    CHECK_EQ(plan.binding.pickups[0].item, 7);
+    REQUIRE_EQ(plan.preview.to_grant.size(), 1);
+    CHECK_EQ(plan.preview.to_grant[0].item, 8);
+    REQUIRE_EQ(plan.preview.warnings.size(), 1);
+    REQUIRE_EQ(plan.binding.held.size(), 1);
+    CHECK_EQ(plan.binding.held[0].kind, HoldKind::kUnsupported);
+    CHECK_EQ(plan.binding.held[0].reason, "unsupported after pickup");
+    t.Load(std::move(plan.binding));
+    auto batch = t.Take(2);
+    REQUIRE(batch.mode == ItemBatch::Mode::kRetry);
+    REQUIRE_EQ(batch.items.size(), 1);
+    CHECK_EQ(batch.items[0].item, 8);
+    REQUIRE(t.MarkApplied(1));
+  } else {
+    CHECK(plan.binding.pickups.empty());
+    CHECK(plan.preview.to_grant.empty());
+    REQUIRE_EQ(plan.preview.matched.size(), 2);
+    CHECK_EQ(plan.preview.matched[1].location, 500);
+    CHECK(plan.preview.warnings.empty());
+    CHECK(plan.binding.held.empty());
+    t.Load(std::move(plan.binding));
+  }
+  CHECK(t.Take(2).items.empty());
+}
+
+TEST_CASE("live_mismatch_evidence_survives_polling_reload_and_resync") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 501, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kUnsupported, "held at pickup"));
+  auto old_list = Packet(0, {1});
+  old_list.push_back(Own(1, 777, 500));
+  t.OnReceived(0, old_list);
+  REQUIRE(t.Take(1).items.empty());
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+
+  REQUIRE(t.GivenByGame(500, 501));
+  REQUIRE_EQ(t.TakeWarnings().size(), 1);
+  CHECK(t.Take(1).items.empty());
+  CHECK(t.TakeWarnings().empty());
+  t.RetryHeld();
+  auto retry = t.Take(1);
+  REQUIRE(retry.mode == ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(retry.items.size(), 1);
+  CHECK_EQ(retry.items[0].item, 777);
+  REQUIRE(t.MarkHeld(1, HoldKind::kUnsupported, "held at pickup"));
+  CHECK(t.TakeWarnings().empty());
+
+  auto saved = SaveBinding::Decode(t.Binding().Encode());
+  REQUIRE(saved);
+  REQUIRE_EQ(saved->pickups.size(), 1);
+  CHECK_EQ(saved->pickups[0].item, 501);
+  REQUIRE_EQ(saved->held.size(), 1);
+  CHECK_EQ(saved->held[0].reason, "held at pickup");
+
+  ItemTracker reopened;
+  reopened.Load(*saved);
+  reopened.UseCachedList(old_list);
+  CHECK(reopened.Take(1).items.empty());
+  auto live_list = Packet(0, {1});
+  live_list.push_back(Own(1, 501, 500));
+  reopened.OnConnected();
+  reopened.OnReceived(0, live_list);
+  REQUIRE(reopened.RolledBack());
+
+  auto plan = gml::archipelago::PlanResync(reopened.Binding(), old_list, live_list);
+  REQUIRE(plan.preview.status == gml::archipelago::ResyncPreview::Status::kAvailable);
+  CHECK(plan.preview.to_grant.empty());
+  REQUIRE_EQ(plan.preview.matched.size(), 2);
+  CHECK_EQ(plan.preview.matched[1].item, 501);
+  CHECK(plan.preview.warnings.empty());
+  reopened.Load(std::move(plan.binding));
+  CHECK(reopened.Take(1).items.empty());
+  CHECK(reopened.Binding().Received(1));
+}
+
+TEST_CASE("cached_indexed_hold_retains_already_given_evidence_until_live_receipt") {
+  auto online = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(online.Found(500, 501, 1, 0));
+  REQUIRE_EQ(online.Take(1).items.size(), 1);
+  REQUIRE(online.MarkFoundHeld(500, HoldKind::kUnsupported, "original Found hold"));
+  auto old_list = Packet(0, {1});
+  old_list.push_back(Own(1, 777, 500));
+  online.OnReceived(0, old_list);
+  REQUIRE(online.Take(1).items.empty());
+  REQUIRE_EQ(online.Binding().held.size(), 1);
+  auto saved = SaveBinding::Decode(online.Binding().Encode());
+  REQUIRE(saved);
+
+  int64_t game_item = 501;
+  int64_t live_item = 777;
+  SUBCASE("live server has the item the game gave") { live_item = 501; }
+  SUBCASE("live server has the other item from the cache") { live_item = 777; }
+  SUBCASE("game reports the cached item") { game_item = 777; }
+  SUBCASE("game reports an unknown item") { game_item = 0; }
+
+  ItemTracker offline;
+  offline.Load(*saved);
+  offline.UseCachedList(old_list);
+  CHECK(offline.GivenByGame(500, game_item));
+  CHECK(offline.TakeWarnings().empty());
+  CHECK_EQ(offline.Binding().held.size(), 1);
+  CHECK_EQ(offline.Binding().pickups.size(), 1);
+  saved = SaveBinding::Decode(offline.Binding().Encode());
+  REQUIRE(saved);
+
+  ItemTracker reopened;
+  reopened.Load(*saved);
+  reopened.UseCachedList(old_list);
+  CHECK(reopened.Take(1).items.empty());
+  auto live_list = Packet(0, {1});
+  live_list.push_back(Own(1, live_item, 500));
+  reopened.OnConnected();
+  reopened.OnReceived(0, live_list);
+
+  if (live_item != 777) {
+    REQUIRE(reopened.RolledBack());
+    auto plan = gml::archipelago::PlanResync(reopened.Binding(), old_list, live_list);
+    REQUIRE(plan.preview.status == gml::archipelago::ResyncPreview::Status::kAvailable);
+    CHECK(plan.preview.to_grant.empty());
+    CHECK_EQ(plan.preview.matched.size(), 2);
+    CHECK(plan.preview.warnings.empty());
+    reopened.Load(std::move(plan.binding));
+  } else if (game_item == 501) {
+    auto batch = reopened.Take(2);
+    REQUIRE(batch.mode == ItemBatch::Mode::kRetry);
+    REQUIRE_EQ(batch.items.size(), 1);
+    CHECK_EQ(batch.items[0].item, 777);
+    REQUIRE_EQ(reopened.Binding().held.size(), 1);
+    CHECK_EQ(reopened.Binding().held[0].kind, HoldKind::kUnsupported);
+    CHECK_EQ(reopened.Binding().held[0].reason, "original Found hold");
+    REQUIRE_EQ(reopened.TakeWarnings().size(), 1);
+    REQUIRE(reopened.MarkApplied(1));
+  }
+
+  CHECK(reopened.Take(2).items.empty());
+  CHECK(reopened.Binding().Received(1));
+  CHECK(reopened.Binding().pickups.empty());
+  CHECK(reopened.TakeWarnings().empty());
+}
+
+TEST_CASE("already_given_before_transfer_retains_the_differing_receipt_and_grant") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 501, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kUnsupported, "held before transfer"));
+
+  bool gap = false;
+  SUBCASE("receipt is next") { gap = false; }
+  SUBCASE("receipt is behind another entry") { gap = true; }
+  auto old_list = gap ? Packet(0, {1, 2}) : Packet(0, {1});
+  auto index = static_cast<int64_t>(old_list.size());
+  old_list.push_back(Own(index, 777, 500));
+  t.OnReceived(0, old_list);
+  REQUIRE(t.GivenByGame(500, 501));  // the client reports this before polling the new receipt
+  REQUIRE_EQ(t.Binding().held_found.size(), 1);
+  CHECK_EQ(t.Binding().held_found[0].reason, "held before transfer");
+  REQUIRE_EQ(t.Binding().pickups.size(), 1);
+  CHECK_EQ(t.Binding().pickups[0].item, 501);
+  auto saved = SaveBinding::Decode(t.Binding().Encode());
+  REQUIRE(saved);
+  t.Load(*saved);
+
+  auto batch = t.Take(2);
+  if (gap) {
+    REQUIRE_EQ(batch.items.size(), 1);
+    CHECK_EQ(batch.items[0].index, 1);
+    REQUIRE(t.MarkApplied(1));
+    batch = t.Take(2);
+  }
+  REQUIRE(batch.mode == ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].item, 777);
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+  CHECK_EQ(t.Binding().held[0].kind, HoldKind::kUnsupported);
+  CHECK_EQ(t.Binding().held[0].reason, "held before transfer");
+  REQUIRE_EQ(t.TakeWarnings().size(), 1);
+  REQUIRE(t.MarkHeld(index, HoldKind::kUnsupported, "held before transfer"));
+
+  auto new_list = gap ? Packet(0, {1, 2}) : Packet(0, {1});
+  new_list.push_back(Own(index, 501, 500));
+  t.OnReceived(0, new_list);
+  REQUIRE(t.RolledBack());
+  auto plan = gml::archipelago::PlanResync(t.Binding(), old_list, new_list);
+  REQUIRE(plan.preview.status == gml::archipelago::ResyncPreview::Status::kAvailable);
+  CHECK(plan.preview.to_grant.empty());
+  CHECK(plan.preview.warnings.empty());
+  t.Load(std::move(plan.binding));
+  CHECK(t.Take(2).items.empty());
+  CHECK(t.Binding().Received(index));
+}
+
+TEST_CASE("different_native_grant_keeps_a_found_hold_without_a_live_receipt") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 777, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kUnsupported, "held before receipt"));
+
+  SUBCASE("only the verified live prefix is known") { CHECK_EQ(t.Pending(), 0); }
+  SUBCASE("no item list is available") { t.ResetSession(); }
+  SUBCASE("the cached receipt agrees with the native grant") {
+    auto cached = Packet(0, {1});
+    cached.push_back(Own(1, 501, 500));
+    t.UseCachedList(std::move(cached));
+  }
+  REQUIRE(t.GivenByGame(500, 501));
+  CHECK_EQ(t.Binding().held_found.size(), 1);
+  CHECK_EQ(t.Binding().pickups.size(), 1);
+  CHECK(t.TakeWarnings().empty());
+
+  auto saved = SaveBinding::Decode(t.Binding().Encode());
+  REQUIRE(saved);
+  t.Load(*saved);
+  auto old_list = Packet(0, {1});
+  old_list.push_back(Own(1, 777, 500));
+  t.OnConnected();
+  t.OnReceived(0, old_list);
+  auto batch = t.Take(1);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ItemBatch::Mode::kRetry);
+  CHECK_EQ(batch.items[0].item, 777);
+  CHECK_EQ(t.Binding().pickups.size(), 1);
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+  CHECK_EQ(t.Binding().held[0].kind, HoldKind::kUnsupported);
+  CHECK_EQ(t.Binding().held[0].reason, "held before receipt");
+  REQUIRE(t.MarkHeld(1, HoldKind::kUnsupported, "held before receipt"));
+
+  auto live_list = Packet(0, {1});
+  live_list.push_back(Own(1, 501, 500));
+  t.OnReceived(0, live_list);
+  REQUIRE(t.RolledBack());
+  auto plan = gml::archipelago::PlanResync(t.Binding(), old_list, live_list);
+  REQUIRE(plan.preview.status == gml::archipelago::ResyncPreview::Status::kAvailable);
+  CHECK(plan.preview.to_grant.empty());
+}
+
+TEST_CASE("already_given_before_transfer_preserves_the_requested_found_retry") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 501, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "try again later"));
+  t.RetryHeld();
+
+  std::vector<Item> receipt{Own(1, 777, 500)};
+  t.OnReceived(1, receipt);
+  REQUIRE(t.GivenByGame(500, 501));
+  auto batch = t.Take(2);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK(batch.mode == ItemBatch::Mode::kRetry);
+  CHECK_EQ(batch.items[0].item, 777);
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+  CHECK_EQ(t.Binding().held[0].reason, "try again later");
+  REQUIRE(t.MarkApplied(1));
+  CHECK(t.Take(2).items.empty());
+}
+
+TEST_CASE("second_matching_native_report_resolves_a_found_hold_on_either_side_of_transfer") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  auto unrelated = Packet(1, {2});
+  t.OnReceived(1, unrelated);
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkHeld(1, HoldKind::kUnsupported, "unrelated hold"));
+
+  REQUIRE(t.Found(500, 777, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "original Found hold"));
+  REQUIRE(t.GivenByGame(500, 501));
+
+  std::vector<Item> receipt{Own(2, 777, 500)};
+  t.OnReceived(2, receipt);
+  SUBCASE("before the first receipt poll") { CHECK_EQ(t.Binding().held_found.size(), 1); }
+  SUBCASE("after the hold takes its index") {
+    CHECK(t.Take(1).items.empty());
+    CHECK_EQ(t.Binding().held.size(), 2);
+  }
+  REQUIRE(t.GivenByGame(500, 777));
+
+  t.RetryHeld();
+  auto batch = t.Take(3);
+  REQUIRE(batch.mode == ItemBatch::Mode::kRetry);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].index, 1);
+  CHECK(t.Binding().Received(2));
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+  CHECK_EQ(t.Binding().held[0].reason, "unrelated hold");
+  CHECK_EQ(t.Binding().held[0].kind, HoldKind::kUnsupported);
+  REQUIRE(t.MarkApplied(1));
+  CHECK(t.Take(3).items.empty());
+}
+
+TEST_CASE("a_second_wildcard_report_survives_missing_and_cached_lists") {
+  for (bool const indexed : {false, true}) {
+    for (bool const cached : {false, true}) {
+      CAPTURE(indexed);
+      CAPTURE(cached);
+      auto t = Connected(SaveAfter({1}, 1), {1});
+      auto items = Packet(0, {1, 2});
+      t.OnReceived(0, items);
+      REQUIRE_EQ(t.Take(1).items.size(), 1);
+      REQUIRE(t.MarkHeld(1, HoldKind::kUnsupported, "unrelated hold"));
+
+      REQUIRE(t.Found(500, 777, 1, 0));
+      REQUIRE_EQ(t.Take(1).items.size(), 1);
+      REQUIRE(t.MarkFoundHeld(500, HoldKind::kTemporary, "original Found hold"));
+      items.push_back(Own(2, 777, 500));
+      if (indexed) {
+        t.OnReceived(0, items);
+        REQUIRE(t.Take(1).items.empty());
+        REQUIRE_EQ(t.Binding().held.size(), 2);
+      }
+      t.ResetSession();
+      REQUIRE(t.GivenByGame(500, 501));
+
+      auto saved = SaveBinding::Decode(t.Binding().Encode());
+      REQUIRE(saved);
+      ItemTracker reloaded;
+      reloaded.Load(*saved);
+      if (cached) reloaded.UseCachedList(items);
+      REQUIRE(reloaded.GivenByGame(500, 0));
+      REQUIRE_EQ(reloaded.Binding().pickups.size(), 1);
+      CHECK_EQ(reloaded.Binding().pickups[0].item, 0);
+
+      saved = SaveBinding::Decode(reloaded.Binding().Encode());
+      REQUIRE(saved);
+      reloaded.Load(*saved);
+      reloaded.OnConnected();
+      reloaded.OnReceived(0, items);
+      auto batch = reloaded.Take(3);
+      REQUIRE(batch.mode == ItemBatch::Mode::kRetry);
+      REQUIRE_EQ(batch.items.size(), 1);
+      CHECK_EQ(batch.items[0].index, 1);
+      CHECK(reloaded.Binding().Received(2));
+      REQUIRE_EQ(reloaded.Binding().held.size(), 1);
+      CHECK_EQ(reloaded.Binding().held[0].reason, "unrelated hold");
+      REQUIRE(reloaded.MarkApplied(1));
+      CHECK(reloaded.Take(3).items.empty());
+      CHECK(reloaded.TakeWarnings().empty());
+    }
+  }
+}
+
+TEST_CASE("resync_redelivery_of_an_omitted_indexed_hold_is_fresh") {
+  auto t = Connected(SaveAfter({1}, 1), {1});
+  REQUIRE(t.Found(500, 777, 1, 0));
+  REQUIRE_EQ(t.Take(1).items.size(), 1);
+  REQUIRE(t.MarkFoundHeld(500, HoldKind::kUnsupported, "held before transfer"));
+  auto old_list = Packet(0, {1});
+  old_list.push_back(Own(1, 777, 500));
+  t.OnReceived(0, old_list);
+  REQUIRE(t.Take(1).items.empty());
+  REQUIRE_EQ(t.Binding().held.size(), 1);
+
+  auto live_list = Packet(0, {1});
+  t.OnReceived(0, live_list);
+  REQUIRE(t.RolledBack());
+  auto plan = gml::archipelago::PlanResync(t.Binding(), old_list, live_list);
+  REQUIRE(plan.preview.status == gml::archipelago::ResyncPreview::Status::kAvailable);
+  CHECK(plan.preview.to_grant.empty());
+  CHECK(plan.binding.held.empty());
+  CHECK(plan.binding.held_found.empty());
+  t.Load(std::move(plan.binding));
+  CHECK(t.Take(2).items.empty());
+
+  std::vector<Item> redelivered{Own(1, 777, 500)};
+  t.OnReceived(1, redelivered);
+  auto batch = t.Take(2);
+  REQUIRE(batch.mode == ItemBatch::Mode::kLive);
+  REQUIRE_EQ(batch.items.size(), 1);
+  CHECK_EQ(batch.items[0].item, 777);
+  CHECK(t.Binding().held.empty());
+  REQUIRE(t.MarkApplied(1));
+  CHECK(t.Take(2).items.empty());
+}
+
+TEST_CASE("binding_v2_requires_one_physical_line_but_preserves_escaped_breaks") {
+  constexpr std::string_view kPrefix =
+      "archipelago-save 2 id x applied 0 fp 0000000000000000 slot 1 seed 1 held 0 pickups 0 "
+      "held_found 1 500 9 0 t ";
+  for (std::string_view const reason : {"one\ntwo", "one\rtwo", "one\r\ntwo"}) {
+    CHECK_FALSE(SaveBinding::Decode(std::string(kPrefix) + std::string(reason) + " name P"));
+  }
+  auto line = std::string(kPrefix) + "one%0D%0Atwo name P";
+  auto saved = SaveBinding::Decode(line);
+  REQUIRE(saved);
+  REQUIRE_EQ(saved->held_found.size(), 1);
+  CHECK_EQ(saved->held_found[0].reason, "one\r\ntwo");
+  CHECK_EQ(saved->Encode(), line);
+
+  auto legacy = SaveBinding::Decode(
+      "archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 "
+      "held 1 0:t:one\ntwo pickups 0 name P");
+  REQUIRE(legacy);
+  REQUIRE_EQ(legacy->held.size(), 1);
+  CHECK_EQ(legacy->held[0].reason, "one\ntwo");
+}
+
+TEST_CASE("binding_v1_keeps_legacy_dash_and_v2_retains_an_indexed_literal_dash") {
+  auto old = SaveBinding::Decode(
+      "archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 "
+      "held 1 0:t:%2D pickups 0 name P");
+  REQUIRE(old);
+  REQUIRE_EQ(old->held.size(), 1);
+  CHECK(old->held[0].reason.empty());
+  CHECK(old->Encode().starts_with("archipelago-save 1 "));
+
+  auto current = SaveBinding::Decode(
+      "archipelago-save 2 id x applied 1 fp 0 slot 1 seed 1 "
+      "held 1 0:t:%2D pickups 0 held_found 0 name P");
+  REQUIRE(current);
+  REQUIRE_EQ(current->held.size(), 1);
+  CHECK_EQ(current->held[0].reason, "-");
+  CHECK(current->Encode().starts_with("archipelago-save 2 "));
+}
+
+TEST_CASE("binding_v2_requires_an_indexed_hold_reason_token") {
+  auto decode = [](std::string_view reason) {
+    return SaveBinding::Decode("archipelago-save 2 id x applied 1 fp 0 slot 1 seed 1 held 1 0:t:" +
+                               std::string(reason) + " pickups 0 held_found 0 name P");
+  };
+  CHECK_FALSE(decode(""));
+  auto empty = decode("-");
+  REQUIRE(empty);
+  REQUIRE_EQ(empty->held.size(), 1);
+  CHECK(empty->held[0].reason.empty());
+  auto dash = decode("%2D");
+  REQUIRE(dash);
+  REQUIRE_EQ(dash->held.size(), 1);
+  CHECK_EQ(dash->held[0].reason, "-");
+
+  auto legacy = SaveBinding::Decode(
+      "archipelago-save 1 id x applied 1 fp 0 slot 1 seed 1 held 1 0:t: pickups 0 name P");
+  REQUIRE(legacy);
+  REQUIRE_EQ(legacy->held.size(), 1);
+  CHECK(legacy->held[0].reason.empty());
+}
+
+TEST_CASE("binding_v2_validates_held_found_and_returns_to_v1_without_it") {
+  constexpr std::string_view kPrefix =
+      "archipelago-save 2 id x applied 0 fp 0000000000000000 slot 1 seed 1 held 0 pickups 0";
+  auto decode = [&](std::string_view fields) {
+    return SaveBinding::Decode(std::string(kPrefix) + " held_found " + std::string(fields) +
+                               " name P");
+  };
+  auto saved = decode("2 500 9 1 t %2D 501 9 2 u -");
+  REQUIRE(saved);
+  REQUIRE_EQ(saved->held_found.size(), 2);
+  CHECK_EQ(saved->held_found[0].reason, "-");
+  CHECK(saved->held_found[1].reason.empty());
+  CHECK_EQ(saved->Encode(),
+           std::string(kPrefix) + " held_found 2 500 9 1 t %2D 501 9 2 u - name P");
+  CHECK_FALSE(decode("1 500 9 1 t"));
+  CHECK_FALSE(decode("1 -500 9 1 t -"));
+  CHECK_FALSE(decode("1 500 9 1 x -"));
+  CHECK_FALSE(decode("1 500 9 1 t %AX"));
+  CHECK_FALSE(decode("2 500 9 1 t - 500 9 2 u -"));
+  CHECK_FALSE(SaveBinding::Decode(std::string(kPrefix) + " name P"));
+  CHECK_FALSE(SaveBinding::Decode("archipelago-save 3 id x"));
+
+  saved->held_found.clear();
+  CHECK_EQ(saved->Encode(),
+           "archipelago-save 1 id x applied 0 fp 0000000000000000 slot 1 seed 1 held 0 pickups 0 "
+           "name P");
 }
 
 TEST_CASE("pickup_only_for_this_exact_slot_and_a_bound_save_with_a_list") {

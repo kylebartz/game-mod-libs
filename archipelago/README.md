@@ -54,20 +54,30 @@ for (auto& event : client.Poll()) {
 if (game_can_take_items) {
   auto batch = client.PendingItems(64);   // a budget per frame
   for (const auto& item : batch.items) {
+    const bool given = Give(item.item);
+    bool reported = false;
     if (batch.mode == ap::ItemBatch::Mode::kFound) {
-      Give(item.item);                     // an own-world item, granted at pickup
-      client.MarkFound(item.location);
-    } else if (Give(item.item)) {
-      client.MarkApplied(item.index);
+      reported = given ? client.MarkFound(item.location)
+                       : client.MarkFoundHeld(item.location, ap::HoldKind::kTemporary,
+                                              "inventory full");
     } else {
-      client.MarkHeld(item.index, ap::HoldKind::kTemporary, "inventory full");
+      reported = given ? client.MarkApplied(item.index)
+                       : client.MarkHeld(item.index, ap::HoldKind::kTemporary, "inventory full");
+    }
+    if (!reported) {
+      // Stop delivery and resolve the failed report before pulling another batch.
+      HandleItemReportFailure(item, given);
+      break;
     }
   }
 }
 // when the player opens a chest:
-client.Check(location_id);                 // saved to the check log, then sent
+(void)client.Check(location_id);           // kDeliver, saved to the check log, then sent
 // ... or, if the game's own pickup gave the player the own-world item already:
-client.Check(location_id, ap::OwnItem::kAlreadyGiven);
+if (client.Check(location_id, ap::OwnItem::kAlreadyGiven) == ap::CheckResult::kRetryGrantReport) {
+  // Retry only Check with kAlreadyGiven at this location before pulling items or saving.
+  RetryNativeGrantReport(location_id);
+}
 auto contents = client.Lookup(location_id);  // what is there, offline too once connected
 // when a shop opens: let the receivers know where their items are
 client.HintLocations(shop_location_ids);

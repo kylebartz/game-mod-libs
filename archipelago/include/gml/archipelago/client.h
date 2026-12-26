@@ -46,10 +46,11 @@ struct Config {
 };
 
 enum class CheckResult : uint8_t {
-  kSending,       // logged and being sent
-  kSavedOffline,  // logged; sends on reconnect
-  kSavedUnbound,  // logged in the save's own log; sends once the save is bound to a slot
-  kNoSave,        // no save loaded: ignored
+  kSending,           // logged and being sent
+  kSavedOffline,      // logged; this call did not queue a send
+  kSavedUnbound,      // logged in the save's own log; sends once the save is bound to a slot
+  kNoSave,            // no save loaded: ignored
+  kRetryGrantReport,  // logged; retry the kAlreadyGiven report before pulling items
 };
 
 // Who gives the own-world item at a checked location (see SPEC.md, "Own-world items at pickup").
@@ -128,12 +129,6 @@ struct CheckInfo {
   bool confirmed = false;  // the server has it; otherwise pending
 };
 
-struct HeldItem {
-  Item item;  // index, item, location and finding player
-  HoldKind kind = HoldKind::kTemporary;
-  std::string reason;
-};
-
 // The Archipelago client for one game: a session to the server and the loaded save's binding,
 // check log and items, with SPEC.md's rules between them. Its events come out of Poll().
 class Client {
@@ -184,7 +179,10 @@ class Client {
   [[nodiscard]] bool MarkHeld(int64_t index, HoldKind kind, std::string reason);
   void RetryHeld();  // at a safe point the game chooses
   // The game granted a Found item (index -1) from location `location`.
+  // If recording fails, repeat the report before pulling more items.
   [[nodiscard]] bool MarkFound(int64_t location);
+  // Defer a Found item by location, or update its reason on retry.
+  [[nodiscard]] bool MarkFoundHeld(int64_t location, HoldKind kind, std::string reason);
   [[nodiscard]] std::vector<HeldItem> HeldItems() const;  // with their kinds and reasons
   // Whether the loaded save has received entry `index` (applied, not held).
   [[nodiscard]] bool Received(int64_t index) const;
@@ -194,16 +192,18 @@ class Client {
   // After event::ServerRollback: whether it is still on.
   [[nodiscard]] bool InServerRollback() const;
   // What Resync() would do now (kNotNeeded unless there is a rollback, kNotReady until
-  // event::ResyncReady). Reads the old list from disk.
+  // event::ResyncReady). Reads the old list from disk; kUnavailable means no matching cached list.
   [[nodiscard]] ResyncPreview PreviewResync() const;
   // Rebuilds the save against the server's current list and offers the items it doesn't have
-  // (as Retry). Returns what it did; nothing changes unless the status is kAvailable. Store
-  // client.Binding() with the next save.
+  // (as Retry). Returns what it did; nothing changes unless the status is kAvailable. If it
+  // cannot prepare the plan or retries, returns only kUnavailable. Call Resync() again to retry.
+  // Store client.Binding() with the next save.
   [[nodiscard]] ResyncPreview Resync();
 
   // The player reached a location: logged, then sent. An own-world item there is offered as a
-  // Found item, unless the game says it already gave it.
-  CheckResult Check(int64_t location, OwnItem own_item = OwnItem::kDeliver);
+  // Found item, unless the game says it already gave it. On kRetryGrantReport, repeat the
+  // kAlreadyGiven report before pulling items or saving the game's grant.
+  [[nodiscard]] CheckResult Check(int64_t location, OwnItem own_item = OwnItem::kDeliver);
   void Goal();  // the slot's goal reached: logged, then sent
   [[nodiscard]] bool Collected(int64_t location) const;         // logged, or checked on the server
   [[nodiscard]] std::vector<int64_t> MissingLocations() const;  // known once connected
@@ -258,7 +258,15 @@ class Client {
     kLoadLocations,
     kPackageNames,
     kFallbackName,
-    kDispatchProgress
+    kDispatchProgress,
+    kPrepareFoundRetry,
+    kReportItemWarning,
+    kRecordPickupEvidence,
+    kConfirmPickup,
+    kRecordFoundGrant,
+    kPublishPickupConfirmation,
+    kPrepareResyncFoundRetries,
+    kPrepareResyncPlan
   };
   Client(Config config, std::function<void(Operation)> before_operation);
   [[nodiscard]] bool AnswerCurrentBind(std::optional<uint64_t> proposal_id,

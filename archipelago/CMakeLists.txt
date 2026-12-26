@@ -308,6 +308,7 @@ if(GML_BUILD_EXAMPLES)
   )
 
   add_executable(gml-archipelago-smoke tests/smoke.cc)
+  target_include_directories(gml-archipelago-smoke PRIVATE ${game-mod-libs_SOURCE_DIR})
   target_link_libraries(gml-archipelago-smoke PRIVATE gml_archipelago_client gml_options)
 
   install(

@@ -94,8 +94,9 @@ Every save gets a binding when it is created (`SaveBinding::Create()`). It holds
 | `seed`, `slot`, `slot_name` | the slot the save belongs to; empty seed while **unbound** |
 | `applied_count` (N) | entries `[0, N)` of the slot's item list are handled (received or held) |
 | `held` | entries below N that are not applied yet, each with a kind and a reason |
+| `held_found` | deferred Found items awaiting a server index, with location, item, flags, kind and reason |
 | `fingerprint` | a running hash of entries `[0, N)` (item, location, finding player) |
-| `pickups` | items the save has ahead of their server entry: own-world items granted at pickup (by the library or by the game), and items kept through a re-sync |
+| `pickups` | existing grants tracked separately until a matching receipt arrives or a differing indexed hold is applied. Includes own-world grants and items kept through a re-sync |
 
 The binding is opaque to the mod: it stores the encoded string in its save and passes it back.
 `Encode()` and `Decode()` give that one-line text form: `archipelago-save 1 id <id> applied <N> fp
@@ -104,6 +105,24 @@ The binding is opaque to the mod: it stores the encoded string in its save and p
 In a pickup, player `-1` stands for the slot the save will bind to, and item `0` for "whichever item
 the server has there". `Decode()` rejects a line that doesn't parse, or whose held entries aren't
 below N.
+
+`Encode()` uses version 2 when `held_found` is nonempty or an indexed hold reason is the
+literal string `-`. Version 2 inserts
+`held_found <count> <location> <item> <flags> <t|u> <reason> ...` before `name`, including the
+count when it is zero. The finding player is the bound slot and the index is `-1`. Locations
+are positive and unique in this list. A grant in `pickups` for the same slot and location can
+coexist with a Found hold for a different item awaiting its server index. Version 2 requires
+a reason token in either held list, with `-` for an empty reason and `%2D` for a literal dash.
+Version 2 requires a single physical line and escapes any CR or LF in a reason.
+Version 1 keeps its historical behavior: a reason that decodes to `-` means empty.
+`Decode()` accepts both versions. The writer returns to version 1 once no version 2 data remains.
+Readers that only support version 1 reject version 2.
+
+For a carrier with a byte limit, start with the historical version 1 byte count of the same base
+fields. If version 2 is needed, add at most 12 bytes plus the decimal digit count of the number
+of held Found items (one digit for zero), plus 56 bytes and `max(1, 3 × reason bytes)` per held
+Found entry, plus 2 bytes per indexed hold with a literal dash reason. Include any terminator or
+framing required by the carrier. The existing fields and reasons are variable length.
 
 #### Binding a save
 
@@ -180,7 +199,7 @@ can be many: joining a long-running multiworld can mean 10,000 items to replay.
     `PendingItems(max)`; the library never pushes them.
 *   A batch has up to `max` items, all of one **mode**, offered in this order:
     1.  **Found**: own-world items granted at pickup (see below). Their `index` is `-1`; report each
-        with `MarkFound(location)`.
+        with `MarkFound(location)` or `MarkFoundHeld(location, kind, reason)`.
     2.  **Retry**: held items that are due again.
     3.  **CatchUp**: the backlog from N after connecting or loading a save.
     4.  **Live**: entries that arrived during play.
@@ -189,12 +208,15 @@ can be many: joining a long-running multiworld can mean 10,000 items to replay.
     applied now: it is added to (or updated in) the held list and N moves on, so **later items keep
     flowing**. Kinds: `kTemporary` (no room, wrong place) and `kUnsupported` (this mod version can't
     apply it: an unknown item, a bug).
-*   Held entries are offered again (as Retry) after `RetryHeld()`, and in every new session (on
-    loading the save). `HeldItems()` lists them with their kind and reason.
+*   Held items are offered again after `RetryHeld()` and on loading the save. Indexed entries
+    return as Retry; held Found items awaiting a server index return as Found, including
+    offline with a matching cached list. `HeldItems()` lists both, with their kind and reason.
+    If a retry request fails to queue, the client reports it to the mod's log and retains the
+    previous retry state.
 *   The modes are labels for the mod (a catch-up batch is a backlog, a live one arrived during
     play); nothing in the library depends on how the mod presents them.
-*   N, the held list, the pickups list and the fingerprint change only through the game's reports
-    and live in the binding, so they roll back with the save.
+*   N, the held lists, the pickups list and the fingerprint live in the binding, so they roll
+    back with the save. The library also updates them when it reconciles server receipts.
 
 What follows:
 
@@ -210,35 +232,65 @@ Always on. When a **bound** save makes a check whose cached scout says the item 
 **this exact slot**, the library offers that item at once as a Found item, online and offline.
 The game applies it at its own safe point, like any other item, and reports
 `MarkFound(location)`, which records (this slot, location, item) in the binding's `pickups`
-list. An item the game can't apply yet is held like any other (`MarkHeld`).
+list. If recording fails, `MarkFound` returns false and leaves the offer and any hold intact.
+The game repeats the report without granting the item again before pulling more items.
+`MarkFoundHeld(location, kind, reason)` defers the offered item by location, allowing later
+items to flow. Calling it on a Found retry updates the kind and reason.
 
 **The game gave it itself.** Some mods leave a game's native pickup in place when it holds an
 own-world item, so the game gives the item. Such a check is reported as
 `Check(location, OwnItem::kAlreadyGiven)`: the library records the pickup as if it had granted
 it, and offers nothing. If the location isn't scouted yet, the record names no item and matches
 whatever the server's entry has; if the scout says the item there is another player's, nothing
-is recorded and a warning is logged. An unbound save records it for the slot it binds to.
+is recorded and a warning is logged. A matching hold is cleared whether it is still a Found hold
+or already has a server index. With only a cached list or no verified list, the library saves
+the game's location evidence for live reconciliation or re-sync. Before offering indexed
+retries, a verified live receipt that matches the evidence clears the hold. If the receipt
+differs, its kind and reason stay with the hold before and after index assignment, and the
+already-given evidence stays in the binding until the hold is applied or re-sync resolves it.
+The differing receipt is reported to the mod's log once per load while it stays held. If event
+storage is unavailable, the warning stays pending for a later pull against the same loaded
+save, even after the held receipt is applied.
+Re-syncing the same save keeps the warning state when the held location, the game's item and
+the server's item still match the earlier discrepancy. Preview and result lists still describe
+the discrepancy. Loading a save starts a new warning history.
+A later wildcard grant report replaces earlier item-specific evidence for that location if no
+verified live list is available. An unbound save records the grant for the slot it binds to.
+
+If recording the grant fails, `Check` returns `kRetryGrantReport` and the client keeps its
+previous item state. The location check is still logged, and the failed call does not queue
+it for sending. The game must repeat the same `Check(location, OwnItem::kAlreadyGiven)`
+before pulling more items or saving the game's grant, without granting the item again.
 
 When the server later sends its entry for that pickup (same finding player and location), and it
 is the next entry, it counts as applied without granting it again: N moves on, the
 location leaves the list, and `event::PickupsConfirmed` reports it as confirmed, not as a new
-item. Received(k) stays exact.
+item. Received(k) stays exact. If there is no storage for the event, the client retains the
+confirmation for a later pull against the same binding. Other items in the batch can still
+be offered.
 
 The rules:
 
 *   Only items whose scouted receiver is exactly this slot. Items for item-link groups and other
     players' items wait for the server.
-*   No grant without the location cache (never connected, file missing or damaged, unbound save)
-    or without the slot's item list (live, or cached on disk) matching the save: those items wait
-    for the server.
-*   A location already in `pickups`, already handed out as Found, or whose server entry the save
-    already has (below N) is never granted again.
+*   New Found offers require a scouted placement in the location cache. Held Found retries use
+    the placement recorded in the binding. Both require the slot's item list (live or cached on
+    disk) to match the save. A receipt in that list blocks the held Found retry, even when offline.
+    The transfer to an indexed hold waits for the live list.
+*   A location already in `pickups`, already queued or held as Found, or whose server entry the
+    save already has (below N) is never queued as a new Found item.
 *   On loading a bound save, own-world items of the slot's logged checks that the save doesn't
     have yet (not received, not in `pickups`) are offered the same way.
 *   A Found item the game hasn't reported yet gives way to the server's entry if that arrives
     first: the item is then offered once, as a server entry.
+*   A receipt for a held Found item takes precedence over a Found retry. When the receipt
+    reaches N, the library transfers the kind and reason to the indexed held entry and
+    advances N without applying it. If the Found item was due, that indexed entry is due as
+    Retry. The server's item is used for the retry. If the game already applied the Found
+    retry, the receipt follows the normal pickup grant path above.
 *   If the server's entry for a pickup has a **different item** than was granted, the server's
-    item is offered too (never dropped), the location leaves the list, and a warning is logged.
+    item is offered too and a warning is logged. A location that still has an indexed hold
+    keeps its pickup evidence as described above.
 *   Loading an older save: the list lives in the save, so an older save drops it together with
     the grant, and gets the item again (from its logged check at load, or from the server).
 *   A log line deleted by hand after a grant means the server never sends that entry. The location
@@ -363,8 +415,16 @@ entries this save has handled.
     The re-sync rebuilds the binding against the server's current list: N is the list's length,
     the fingerprint is the list's, the held list holds the "to grant" entries (all due), and the
     pickups list holds the kept entries and the old pickups the server doesn't have yet. The "to
-    grant" items are then delivered through the normal path, as Retry batches. A re-sync emits
-    `event::ServerRollbackResolved` (`by_resync = true`).
+    grant" items are then delivered through the normal path, as Retry batches. A Found hold
+    awaiting its first index stays held by location while its receipt is missing. Once a receipt
+    has an index, it follows the indexed hold rules. If an explicit re-sync omits that receipt,
+    the indexed hold is dropped. Re-sync offers nothing for the omitted receipt. A later receipt
+    is processed normally, and a fresh delivery carries no previous hold kind or reason
+    ([#39](https://github.com/kylebartz/game-mod-libs/issues/39)). Loading a save can separately
+    recover a Found item from a logged check, a known own-world scout and a matching item list.
+    If the Found item was applied during that recovery, its matching server receipt is absorbed.
+    A receipt present at re-sync keeps the kind and reason when it still needs to be granted.
+    A re-sync emits `event::ServerRollbackResolved` (`by_resync = true`).
 *   **Readiness:** a re-sync is only meaningful once the server has processed the checks the
     client resent on connect, or their items would look missing. The library knows when that is,
     without timers: during a rollback, after each resend of the log it sends `Sync` and then a
@@ -378,12 +438,16 @@ entries this save has handled.
 *   The old applied prefix comes from the item list cache: whichever file (current or old) has N
     entries whose fingerprint matches the save. If none does (missing, damaged, or cut short
     before N), the preview's status is `kUnavailable`.
+*   A preview can remain available even if `Resync()` temporarily cannot prepare its plan or
+    retry queues. In that case, `Resync()` returns `kUnavailable` with empty result lists, keeps the
+    binding, rollback and retry state, and emits no rollback-resolved event. It attempts to
+    log the failure. The mod can call `Resync()` again to retry.
 *   **Why the fingerprint, and not per-item identities in the save:** a save would have to store an
     identity per received item (tens of thousands in a long multiworld) in every save write, and
     identities can't describe special-location entries anyway. The fingerprint is 8 bytes and
     detects any change in the first N entries, special ones included. Detection is what every
     save needs; the identities a repair needs are already in the item list cache on disk, so the
-    re-sync takes them from there, and is unavailable only when that cache is gone.
+    preview takes them from there and is unavailable if no matching cached list can be read.
 
 ### Checks belong to the slot, not to a save
 
@@ -419,9 +483,10 @@ Consequences:
     redoing it works.
 *   Before sending, every logged ID is compared with the slot's locations from `Connected`.
     Unknown IDs are reported as warnings and not sent.
-*   `Check()` returns `kSending`, `kSavedOffline` (sends on reconnect), `kSavedUnbound` (sends once
-    the save is bound) or `kNoSave`. `Checks()` lists every logged check as pending or confirmed,
-    and `PendingCheckCount()` counts the pending ones.
+*   `Check()` returns `kSending`, `kSavedOffline` (logged without queuing a send in this call),
+    `kSavedUnbound` (sends once the save is bound), `kNoSave`, or `kRetryGrantReport` (the
+    already-given report must be repeated). `Checks()` lists every logged check as pending
+    or confirmed, and `PendingCheckCount()` counts the pending ones.
 
 The goal is logged like a check, sent at once if connected, and sent again on every connection
 (`StatusUpdate` with `CLIENT_GOAL`, which the server treats as idempotent).
@@ -600,7 +665,7 @@ Items are pulled (`PendingItems`, `PendingCount`), so there is no event for them
 *   It **MUST** call `LoadSave()` with the save's binding whenever a save is loaded or started, and
     `UnloadSave()` when the player leaves it. If the library reports that a save could not be
     attached, `Binding()` has an empty save ID and the previous proposal is retired.
-*   It **MUST** write `client.Binding()` (N, the held list, the pickups list and the fingerprint)
+*   It **MUST** write `client.Binding()` (N, the held lists, the pickups list and the fingerprint)
     **in the same save write as the effects of the items it reported**. The two have to roll back
     together; this is what makes Received(k) exact.
 *   It **SHOULD** store the binding inside the game's own save file. A separate file can get out of
@@ -616,8 +681,9 @@ Items are pulled (`PendingItems`, `PendingCount`), so there is no event for them
 ### Applying items
 
 *   The integration **MUST** apply items only through `PendingItems()`, and **MUST** report every
-    item of a batch before the next call: `MarkFound(location)` for Found items,
-    `MarkApplied(index)` or `MarkHeld(index, kind, reason)` for the others, in batch order.
+    item of a batch before the next call, in batch order. For Found items, report by location
+    with `MarkFound(location)` or `MarkFoundHeld(location, kind, reason)`. For the other modes,
+    report by index with `MarkApplied(index)` or `MarkHeld(index, kind, reason)`.
 *   It **MUST NOT** drop an item silently. An item it can't apply now **MUST** be held with a
     reason, or delivered in a form the save can always hold (storage, a mailbox) and marked
     applied.
@@ -634,8 +700,6 @@ Items are pulled (`PendingItems`, `PendingCount`), so there is no event for them
     the truth that can drift.
 *   It **MAY** offer a "re-apply unique items" action for support, walking `ReceivedItems()` and
     making sure the player has every unique item in it.
-*   It **MUST** apply Found items at its own safe point, like any other item, and hold them with
-    `MarkHeld` if it can't apply them yet.
 *   The item a pickup grants **MUST** be the one `PendingItems()` offers, not the game's own
     vanilla item for that location, unless the game gives the own-world item itself: then the
     check **MUST** be reported with `OwnItem::kAlreadyGiven`, so it isn't given twice.

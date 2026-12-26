@@ -15,6 +15,7 @@
 //
 // --hold n: the first n new items can't be applied (held, temporary); they come back next
 // session. --game-gave: checks say the game already gave the own-world item there.
+// --fail-grant-reports n: inject allocation failure at the first n native grant evidence appends.
 // --apply-online: takes no items before the slot is connected. --lookup: prints what the
 // missing locations hold (works offline from the cache). --hint: asks for hints once connected
 // (twice: the second must be left out); "others": the missing locations with another player's
@@ -34,6 +35,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -44,6 +46,7 @@
 #include <variant>
 #include <vector>
 
+#include "archipelago/tests/client_test_access.h"
 #include "gml/archipelago/client.h"
 #include "gml/archipelago/items.h"
 #include "gml/archipelago/session.h"
@@ -58,6 +61,7 @@ struct Args {
        apply_online = false, lookup = false, resync = false;
   double wait = 5;
   size_t budget = 100, hold = 0;
+  size_t fail_grant_reports = 0;
   int check_interval = 0;  // ms between the checks of a --check list
 };
 
@@ -117,6 +121,8 @@ Args Parse(int argc, char** argv) {
       a.bind = value();
     } else if (k == "--game-gave") {
       a.game_gave = true;
+    } else if (k == "--fail-grant-reports") {
+      a.fail_grant_reports = ArgumentNumber<size_t>(value());
     } else if (k == "--apply-online") {
       a.apply_online = true;
     } else if (k == "--hint") {
@@ -185,6 +191,53 @@ const char* ModeName(gml::archipelago::ItemBatch::Mode mode) {
   return "?";
 }
 
+struct CheckProgress {
+  int64_t location = -1;
+  size_t next = 0;
+  std::chrono::steady_clock::time_point next_at = std::chrono::steady_clock::now();
+  bool retry_grant_report = false;
+};
+
+void ReportNextCheck(gml::archipelago::Client& client, const Args& args,
+                     std::span<const std::string> check_list,
+                     std::chrono::steady_clock::time_point deadline, CheckProgress& progress) {
+  auto now = std::chrono::steady_clock::now();
+  if (now >= deadline) return;
+  if (!progress.retry_grant_report) {
+    if (progress.next >= check_list.size() || now < progress.next_at) return;
+
+    const auto& which = check_list[progress.next];
+    if (which == "first-missing") {
+      auto missing = client.MissingLocations();
+      if (missing.empty() || !client.Lookup(missing.front())) return;  // wait for the scout
+      progress.location = missing.front();
+    } else {
+      progress.location = ArgumentNumber<int64_t>(which);
+    }
+  }
+
+  auto result =
+      client.Check(progress.location, args.game_gave ? gml::archipelago::OwnItem::kAlreadyGiven
+                                                     : gml::archipelago::OwnItem::kDeliver);
+  if (result == gml::archipelago::CheckResult::kRetryGrantReport) {
+    if (!progress.retry_grant_report) {
+      std::printf("check %" PRId64 ": retrying native grant report\n", progress.location);
+    }
+    progress.retry_grant_report = true;
+    return;
+  }
+
+  progress.retry_grant_report = false;
+  ++progress.next;
+  progress.next_at =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(args.check_interval);
+
+  const std::array names = {"sending", "saved offline, sends on reconnect",
+                            "saved unbound, sends once bound", "no save"};
+  std::printf("check %" PRId64 ": %s\n", progress.location, names.at(static_cast<size_t>(result)));
+  if (progress.next == check_list.size() && args.goal) client.Goal();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -208,18 +261,25 @@ int main(int argc, char** argv) {
   cfg.ca_file = args.ca_file;
   cfg.confirm_bind = args.bind != "auto";
 
-  gml::archipelago::Client client(cfg);
+  using ClientTestAccess = gml::archipelago::ClientTestAccess;
+  auto client = ClientTestAccess::WithFaults(cfg, [&](ClientTestAccess::Operation op) {
+    if (op != ClientTestAccess::Operation::kRecordPickupEvidence || args.fail_grant_reports == 0) {
+      return;
+    }
+    --args.fail_grant_reports;
+    // std-exception: style -- Inject failure before appending a native grant on the real server
+    // path.
+    throw std::bad_alloc{};
+  });
   client.LoadSave(binding);
   client.Connect(args.server, args.slot);
 
   bool connected = false;
-  bool checked = false;
   bool resolved = false;
   bool confirmed_ours = false;
   bool resynced = false;
   bool resync_ready = false;
   bool hinted = false;
-  int64_t our_check = -1;
   size_t applied = 0;
   size_t held = 0;
   bool all_accepted = true;
@@ -237,34 +297,7 @@ int main(int argc, char** argv) {
     at = comma + 1;
   }
 
-  size_t next_check = 0;
-  auto next_check_at = std::chrono::steady_clock::now();
-  auto do_check = [&] {
-    if (next_check >= check_list.size() || std::chrono::steady_clock::now() < next_check_at) {
-      return;
-    }
-
-    const auto& which = check_list[next_check];
-    if (which == "first-missing") {
-      auto missing = client.MissingLocations();
-      if (missing.empty() || !client.Lookup(missing.front())) return;  // wait for the scout
-      our_check = missing.front();
-    } else {
-      our_check = ArgumentNumber<int64_t>(which);
-    }
-
-    ++next_check;
-    next_check_at =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(args.check_interval);
-    checked = next_check == check_list.size();
-
-    auto r = client.Check(our_check, args.game_gave ? gml::archipelago::OwnItem::kAlreadyGiven
-                                                    : gml::archipelago::OwnItem::kDeliver);
-    const std::array names = {"sending", "saved offline, sends on reconnect",
-                              "saved unbound, sends once bound", "no save"};
-    std::printf("check %" PRId64 ": %s\n", our_check, names.at(static_cast<size_t>(r)));
-    if (checked && args.goal) client.Goal();
-  };
+  CheckProgress checks;
 
   while (std::chrono::steady_clock::now() < deadline) {
     for (auto& ev : client.Poll()) {
@@ -313,7 +346,7 @@ int main(int argc, char** argv) {
               } else {
                 std::printf("event: check confirmed %" PRId64 ": contents unknown\n", e.location);
               }
-              confirmed_ours = confirmed_ours || e.location == our_check;
+              confirmed_ours = confirmed_ours || e.location == checks.location;
             } else if constexpr (std::is_same_v<T, gml::archipelago::event::PickupsConfirmed>) {
               for (const auto& i : e.items) {
                 std::printf("event: pickup confirmed: entry %" PRId64 " item %" PRId64
@@ -364,9 +397,10 @@ int main(int argc, char** argv) {
 
     // a check first, then the tick's items: an own-world item found now is granted now
     bool const late = std::chrono::steady_clock::now() - start > std::chrono::milliseconds(500);
-    if (client.Binding().Bound() ? connected || late
-                                 : late && (!connected || args.bind != "confirm")) {
-      do_check();  // bound (once connected, if it will), or offline, or staying unbound
+    if (checks.retry_grant_report ||
+        (client.Binding().Bound() ? connected || late
+                                  : late && (!connected || args.bind != "confirm"))) {
+      ReportNextCheck(client, args, check_list, deadline, checks);
     }
 
     if (!args.hint.empty() && connected && !hinted) {
@@ -395,7 +429,7 @@ int main(int argc, char** argv) {
 
     // one budgeted batch per "tick"
     bool const may_apply = !args.apply_online || connected;
-    if (applied < apply_limit && may_apply) {
+    if (!checks.retry_grant_report && applied < apply_limit && may_apply) {
       auto batch = client.PendingItems(std::min(args.budget, apply_limit - applied));
       if (!batch.items.empty()) {
         std::printf("apply %s: %zu items from entry %" PRId64 ":", ModeName(batch.mode),
@@ -422,10 +456,18 @@ int main(int argc, char** argv) {
       }
     }
 
-    if (args.until_confirmed && confirmed_ours) break;
-    if (args.until_resolved && resolved) break;
+    if (!checks.retry_grant_report &&
+        ((args.until_confirmed && confirmed_ours) || (args.until_resolved && resolved))) {
+      break;
+    }
     // NOLINTNEXTLINE(bugprone-unsafe-functions) -- the stand-in game's frame, at 60 a second
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+
+  if (checks.retry_grant_report) {
+    std::fprintf(stderr, "check %" PRId64 ": native grant report unresolved at deadline\n",
+                 checks.location);
+    return 1;
   }
 
   auto b = client.Binding();

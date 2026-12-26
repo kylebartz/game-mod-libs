@@ -15,8 +15,7 @@ One convention for both libraries:
 *   **`[[nodiscard]]`** on every fallible function, so a dropped result is a compile warning (an
     error in `task verify`); clang-tidy (`modernize-use-nodiscard`) asks for it on every const
     member function that returns a value too, since dropping a query is a mistake as well. A result
-    that only informs (`CheckLog::AppendCheck`'s "already logged", `Client::Check`'s outcome) goes
-    without it.
+    that only informs, such as `CheckLog::AppendCheck`'s "already logged", goes without it.
 *   **No exception crosses a public interface or the C ABI.** A consumer's game can't handle one,
     and through `gml_mod_host` it is undefined behaviour. Code that calls a throwing dependency
     (apclientpp's sends, nlohmann/json's parse, `std::filesystem`) uses the non-throwing overload or

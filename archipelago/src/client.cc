@@ -152,6 +152,34 @@ struct Client::Impl {
   void ForwardLogWarnings() {
     for (auto& w : log.TakeWarnings()) LogEvent(Level::kWarning, std::move(w));
   }
+  void ForwardItemWarnings() {
+    auto& warnings = tracker.warnings_;
+    auto warning = warnings.begin();
+    try {
+      for (; warning != warnings.end(); ++warning) {
+        if (before_operation) before_operation(Operation::kReportItemWarning);
+        auto& queued = events.emplace_back(event::Log{.level = Level::kWarning, .text = {}});
+        std::get<event::Log>(queued).text = std::move(*warning);
+      }
+    } catch (...) {
+      // Remove only warnings whose events were queued.
+      warnings.erase(warnings.begin(), warning);
+      return;
+    }
+    warnings.clear();
+  }
+  void PublishPickupConfirmations() {
+    if (!tracker.HasAbsorbed()) return;
+
+    try {
+      if (before_operation) before_operation(Operation::kPublishPickupConfirmation);
+      events.emplace_back(event::PickupsConfirmed{});
+    } catch (...) {
+      // If event storage cannot grow, leave the confirmations for a later pull.
+      return;
+    }
+    std::get<event::PickupsConfirmed>(events.back()).items = tracker.TakeAbsorbed();
+  }
   const SaveBinding& Binding() const { return tracker.Binding(); }
 
   // The loaded save is bound to the session's slot: its items and checks belong together.
@@ -243,7 +271,7 @@ struct Client::Impl {
     return std::nullopt;
   }
 
-  ResyncPlan Plan() const {
+  ResyncPlan Plan(std::vector<size_t>* held_warning_offsets = nullptr) const {
     if (save != Save::kBound || !tracker.Ledger().Live() || !tracker.RolledBack()) return {};
     if (!resync_ready || !Active() || session->ProgressDispatchFailed(connection_id)) {
       ResyncPlan p;
@@ -252,8 +280,9 @@ struct Client::Impl {
     }
 
     auto old = OldList();
-    return PlanResync(Binding(), old ? std::span<const Item>(*old) : std::span<const Item>(),
-                      tracker.Ledger().Items());
+    return ItemTracker::BuildResyncPlan(Binding(),
+                                        old ? std::span<const Item>(*old) : std::span<const Item>(),
+                                        tracker.Ledger().Items(), held_warning_offsets);
   }
 
   // Writes the session's item list to disk when it changed.
@@ -1090,11 +1119,11 @@ ItemBatch Client::PendingItems(size_t max) {
   auto& i = *impl_;
   if (i.save != Impl::Save::kBound || i.frame_dirty) return {};
 
-  auto batch = i.tracker.Take(max);
-  if (auto absorbed = i.tracker.TakeAbsorbed(); !absorbed.empty()) {
-    i.Emit(event::PickupsConfirmed{std::move(absorbed)});
-  }
-  for (auto& w : i.tracker.TakeWarnings()) i.LogEvent(Level::kWarning, std::move(w));
+  auto batch = i.tracker.TakeWithConfirmationHook(max, [&i] {
+    if (i.before_operation) i.before_operation(Operation::kConfirmPickup);
+  });
+  i.PublishPickupConfirmations();
+  i.ForwardItemWarnings();
   return batch;
 }
 
@@ -1116,15 +1145,36 @@ bool Client::MarkHeld(int64_t index, HoldKind kind, std::string reason) {
   return impl_->tracker.MarkHeld(index, kind, std::move(reason));
 }
 
-void Client::RetryHeld() {
+void Client::RetryHeld() try {
   std::scoped_lock const lock(impl_->m);
-  impl_->tracker.RetryHeld();
+  auto& i = *impl_;
+  try {
+    i.tracker.QueueRetries([&i] {
+      if (i.before_operation) i.before_operation(Operation::kPrepareFoundRetry);
+    });
+  } catch (...) {
+    i.ReportOperationError("could not queue held Archipelago item retries");
+  }
+} catch (...) {
+  return;  // Taking the client lock can fail before retry preparation.
 }
 
 bool Client::MarkFound(int64_t location) {
   std::scoped_lock const lock(impl_->m);
+  auto& i = *impl_;
+  if (i.save != Impl::Save::kBound) return false;
+  return i.tracker.RecordFoundGrant(location, [&i] {
+    if (i.before_operation) i.before_operation(Operation::kRecordFoundGrant);
+  });
+}
+
+bool Client::MarkFoundHeld(int64_t location, HoldKind kind, std::string reason) try {
+  std::scoped_lock const lock(impl_->m);
   if (impl_->save != Impl::Save::kBound) return false;
-  return impl_->tracker.MarkFound(location);
+  return impl_->tracker.MarkFoundHeld(location, kind, std::move(reason));
+} catch (...) {
+  // Taking the client lock can fail.
+  return false;
 }
 
 std::vector<HeldItem> Client::HeldItems() const {
@@ -1142,6 +1192,7 @@ std::vector<HeldItem> Client::HeldItems() const {
     }
     out.push_back({.item = item, .kind = h.kind, .reason = h.reason});
   }
+  out.insert(out.end(), i.Binding().held_found.begin(), i.Binding().held_found.end());
   return out;
 }
 
@@ -1170,15 +1221,32 @@ ResyncPreview Client::PreviewResync() const {
 ResyncPreview Client::Resync() {
   std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
-  auto plan = i.Plan();
-  if (plan.preview.status != ResyncPreview::Status::kAvailable) return plan.preview;
+  ResyncPlan plan;
+  std::vector<size_t> held_warning_offsets;
+  try {
+    if (i.before_operation) i.before_operation(Operation::kPrepareResyncPlan);
+    plan = i.Plan(&held_warning_offsets);
+    if (plan.preview.status != ResyncPreview::Status::kAvailable) return std::move(plan.preview);
 
-  i.tracker.Load(std::move(plan.binding));  // keeps the session's list; held entries are due
+    i.tracker.LoadWithFoundRetryHook(std::move(plan.binding), [&i] {
+      if (i.before_operation) i.before_operation(Operation::kPrepareResyncFoundRetries);
+    });
+  } catch (...) {
+    i.ReportOperationError("could not prepare Archipelago re-sync item retries; retry Resync");
+    ResyncPreview unavailable;
+    unavailable.status = ResyncPreview::Status::kUnavailable;
+    return unavailable;
+  }
   i.rollback_reported = false;
+  i.tracker.ReconcileResyncPickupWarnings();
   i.Emit(event::ServerRollbackResolved{true});
-  for (const auto& w : plan.preview.warnings) i.LogEvent(Level::kWarning, "re-sync: " + w);
+  for (size_t k = 0; k < plan.preview.warnings.size(); ++k) {
+    if (std::ranges::binary_search(held_warning_offsets, k)) continue;
+    i.LogEvent(Level::kWarning, "re-sync: " + plan.preview.warnings[k]);
+  }
+  i.ForwardItemWarnings();
   i.AnnounceItems();
-  return plan.preview;
+  return std::move(plan.preview);
 }
 
 CheckResult Client::Check(int64_t location, OwnItem own_item) {
@@ -1198,7 +1266,17 @@ CheckResult Client::Check(int64_t location, OwnItem own_item) {
                                       "it, so it is not recorded as given");
     } else {
       if (c) item = c->item;
-      i.tracker.GivenByGame(location, item);
+      try {
+        (void)i.tracker.RecordGameGrant(location, item, [&i] {
+          if (i.before_operation) i.before_operation(Operation::kRecordPickupEvidence);
+        });
+      } catch (...) {
+        i.ReportOperationError(
+            "could not record the native Archipelago grant; repeat Check with kAlreadyGiven "
+            "at the same location before requesting items");
+        return CheckResult::kRetryGrantReport;
+      }
+      i.ForwardItemWarnings();
     }
   }
 
