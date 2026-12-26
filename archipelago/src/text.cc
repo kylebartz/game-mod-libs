@@ -7,14 +7,11 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
-#include <fstream>
-#include <ios>
+#include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -198,6 +195,16 @@ std::FILE* OpenFile(const fs::path& path, const char* mode) {
 #endif
 }
 
+std::FILE* OpenNewFile(const fs::path& path) {
+#ifdef _WIN32
+  // NOLINTNEXTLINE(misc-const-correctness) -- _wfopen_s requires a mutable FILE** out parameter.
+  std::FILE* file = nullptr;
+  return _wfopen_s(&file, path.c_str(), L"wbx") == 0 ? file : nullptr;
+#else
+  return OpenFile(path, "wbx");
+#endif
+}
+
 bool WriteAll(std::FILE* f, std::string_view data) {
   bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size() && std::fflush(f) == 0;
 #ifdef _WIN32
@@ -210,29 +217,62 @@ bool WriteAll(std::FILE* f, std::string_view data) {
 }
 
 std::optional<std::string> ReadFile(const fs::path& path) {
-  std::ifstream const in(path, std::ios::binary);
+  const std::unique_ptr<std::FILE, int (*)(std::FILE*)> in(OpenFile(path, "rb"), &std::fclose);
   if (!in) return std::nullopt;
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return std::move(ss).str();
+
+  std::string content;
+  std::array<char, 8192> buffer{};
+  for (;;) {
+    const auto count = std::fread(buffer.data(), 1, buffer.size(), in.get());
+    content.append(buffer.data(), count);
+    if (count < buffer.size()) break;
+  }
+  if (std::ferror(in.get()) != 0) return std::nullopt;
+  return content;
 }
 
-bool ReplaceFileContents(const fs::path& path, std::string_view data, std::string& error) {
+std::optional<FileState> ReadFileState(const fs::path& path) {
+  std::error_code ec;
+  const bool exists = fs::exists(path, ec);
+  if (ec) return std::nullopt;
+  if (!exists) return FileState{};
+
+  const auto size = fs::file_size(path, ec);
+  if (ec) return std::nullopt;
+  const auto modified = fs::last_write_time(path, ec);
+  if (ec) return std::nullopt;
+  return FileState{.exists = true, .size = size, .modified = modified};
+}
+
+std::optional<FileState> ReplaceFileContents(const fs::path& path, std::string_view data,
+                                             std::string& error,
+                                             std::optional<FileState> expected) {
   fs::path tmp = path;
   tmp += ".tmp";
-  std::FILE* f = OpenFile(tmp, "wb");
-  if ((f == nullptr) || !WriteAll(f, data)) {
-    error = "can't write " + tmp.string();
-    return false;
+  std::FILE* f = OpenNewFile(tmp);
+  std::error_code ec;
+  for (size_t suffix = 2; f == nullptr && fs::exists(fs::symlink_status(tmp, ec)); ++suffix) {
+    tmp = path;
+    tmp += ".tmp." + std::to_string(suffix);
+    f = OpenNewFile(tmp);
+  }
+  if (f == nullptr) {
+    error = "can't create " + tmp.string();
+    return std::nullopt;
   }
 
-  std::error_code ec;
-  fs::rename(tmp, path, ec);
-  if (ec) {
+  const auto prepared = WriteAll(f, data) ? ReadFileState(tmp) : std::nullopt;
+  if (!prepared || !prepared->exists || prepared->size != data.size()) {
+    error = "can't write " + tmp.string();
+  } else if (expected && ReadFileState(path) != expected) {
+    error = path.string() + " changed while it was being replaced";
+  } else {
+    fs::rename(tmp, path, ec);
+    if (!ec) return prepared;
     error = "can't replace " + path.string() + " (" + ec.message() + ")";
-    return false;
   }
-  return true;
+  fs::remove(tmp, ec);
+  return std::nullopt;
 }
 
 }  // namespace gml::archipelago::text

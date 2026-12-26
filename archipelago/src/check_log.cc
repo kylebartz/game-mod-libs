@@ -199,6 +199,7 @@ void CheckLog::Swap(CheckLog& other) noexcept {
   swap_member(&CheckLog::owner_);
   swap_member(&CheckLog::open_);
   swap_member(&CheckLog::writable_);
+  swap_member(&CheckLog::replacement_installed_);
   swap_member(&CheckLog::ends_with_newline_);
   swap_member(&CheckLog::error_);
   swap_member(&CheckLog::entries_);
@@ -220,16 +221,17 @@ CheckLog::OpenResult CheckLog::Open(const fs::path& path, const LogOwner& owner)
   std::error_code ec;
   if (!fs::exists(path, ec)) {
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
-    std::FILE* f = text::OpenFile(path, "wb");
-    if ((f == nullptr) || !text::WriteAll(f, FormatHeader(owner))) {
+    const auto header = FormatHeader(owner);
+    std::FILE* f = text::OpenNewFile(path);
+    if ((f == nullptr) || !text::WriteAll(f, header) || !RememberWrittenFile(header.size())) {
       error_ = "can't create " + path.string();
       return OpenResult::kFailed;
     }
     writable_ = true;
-    RememberFileState();
     return OpenResult::kCreated;
   }
 
+  RememberFileState();
   auto content = text::ReadFile(path);
   if (!content) {
     error_ = "can't read " + path.string();
@@ -237,6 +239,10 @@ CheckLog::OpenResult CheckLog::Open(const fs::path& path, const LogOwner& owner)
   }
 
   auto parsed = Parse(*content);
+  if (!FileUnchanged()) {
+    error_ = path.string() + " changed while it was being read";
+    return OpenResult::kFailed;
+  }
   for (auto& w : parsed.warnings) Warn(path.filename().string() + " " + w);
   if (parsed.status == ParsedLog::Status::kUnreadable) {
     error_ = path.string() + " is unreadable: " + parsed.error;
@@ -258,7 +264,6 @@ CheckLog::OpenResult CheckLog::Open(const fs::path& path, const LogOwner& owner)
   for (auto& e : parsed.entries) Remember(e);
   ends_with_newline_ = parsed.ends_with_newline;
   writable_ = true;
-  RememberFileState();
   return OpenResult::kOpened;
 }
 
@@ -319,7 +324,7 @@ size_t CheckLog::MergeFrom(const CheckLog& other) {
   for (const auto& e : other.Entries()) {
     if (e.kind != LogEntry::Kind::kConfirmed && Remember(e)) added.push_back(e);
   }
-  if (!added.empty()) Write(added);
+  if (!added.empty()) Write(added, /*replace=*/true);
   return added.size();
 }
 
@@ -339,7 +344,9 @@ bool CheckLog::RetryWrites() { return unwritten_.empty() || Write({}); }
 
 // Entries are already in memory; this puts them on disk, with any that failed before. A failed
 // write keeps them as unwritten (said once, not on every retry) until a write succeeds.
-bool CheckLog::Write(const std::vector<LogEntry>& entries) {
+bool CheckLog::Write(const std::vector<LogEntry>& entries, bool replace) {
+  const bool verify_previous = replacement_installed_ && !unwritten_.empty();
+  replacement_installed_ = false;
   if (!open_) return false;
   if (!writable_) {
     Warn("check log not written (" + error_ + "); kept in memory and still sent");
@@ -351,16 +358,18 @@ bool CheckLog::Write(const std::vector<LogEntry>& entries) {
 
   bool ok = false;
   std::string why;
-  if (!FileUnchanged()) {
-    ok = MergeAndRewrite(why);  // writes everything we know, unwritten entries included
+  const bool changed = !FileUnchanged();
+  if (replace || verify_previous || changed) {
+    ok = MergeAndRewrite(why, changed);
   } else {
-    std::FILE* f = text::OpenFile(path_, "ab");
     std::string lines = ends_with_newline_ ? "" : "\n";
     for (const auto& e : unwritten_) lines += FormatEntry(e);
+    std::FILE* f = text::OpenFile(path_, "ab");
     ok = (f != nullptr) && text::WriteAll(f, lines);
     if (ok) {
       ends_with_newline_ = true;
-      RememberFileState();
+      ok = RememberWrittenFile(size_ + lines.size());
+      if (!ok) why = path_.string() + " changed while it was being appended";
     } else {
       why = "can't append to " + path_.string() +
             ((f != nullptr) ? "" : " (it is locked or read-only)");
@@ -381,6 +390,7 @@ bool CheckLog::Write(const std::vector<LogEntry>& entries) {
   if (!was_failing) {
     Warn(why + "; kept in memory, still sent, and written as soon as the file can be written");
   }
+  replacement_installed_ = replacement_installed_ || verify_previous;
   return false;
 }
 
@@ -398,13 +408,25 @@ void CheckLog::RememberFileState() {
   mtime_ = fs::last_write_time(path_, ec);
 }
 
-// The file changed since our last write (an editor saved an older copy, lines were removed, or
-// it was deleted). Keep everything that is in it and add what we know that it lacks.
-bool CheckLog::MergeAndRewrite(std::string& why) {
-  std::error_code ec;
+bool CheckLog::RememberWrittenFile(uintmax_t expected_size) {
+  const auto state = text::ReadFileState(path_);
+  if (!state || !state->exists || state->size != expected_size) return false;
+  size_ = state->size;
+  mtime_ = state->modified;
+  return true;
+}
+
+// Keep everything on disk and add what we know that it lacks before replacing it.
+bool CheckLog::MergeAndRewrite(std::string& why, bool changed) {
+  const auto expected = text::ReadFileState(path_);
+  if (!expected) {
+    why = "can't inspect " + path_.string() + " to merge it";
+    return false;
+  }
+
   std::string content;
   ParsedLog parsed;
-  if (fs::exists(path_, ec)) {
+  if (expected->exists) {
     auto read = text::ReadFile(path_);
     if (!read) {
       why = "can't read " + path_.string() + " to merge it";
@@ -436,11 +458,20 @@ bool CheckLog::MergeAndRewrite(std::string& why) {
     }
   }
 
-  if (!text::ReplaceFileContents(path_, content, why)) return false;
+  const auto replacement = text::ReplaceFileContents(path_, content, why, expected);
+  if (!replacement) return false;
+  replacement_installed_ = true;
+  size_ = replacement->size;
+  mtime_ = replacement->modified;
+  if (!FileUnchanged()) {
+    why = path_.string() + " changed during replacement";
+    return false;
+  }
   ends_with_newline_ = true;
-  RememberFileState();
-  Warn(path_.filename().string() + " was changed outside the game; rewrote it with " +
-       std::to_string(restored) + " entr" + (restored == 1 ? "y" : "ies") + " it was missing");
+  if (changed) {
+    Warn(path_.filename().string() + " was changed outside the game; rewrote it with " +
+         std::to_string(restored) + " entr" + (restored == 1 ? "y" : "ies") + " it was missing");
+  }
   return true;
 }
 

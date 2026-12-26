@@ -7,6 +7,7 @@
 #define ARCHIPELAGO_INTERNAL_GML_ARCHIPELAGO_TEXT_H_
 
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -41,11 +42,23 @@ bool ParseInt(std::string_view s, T& out, int base = 10) {
 std::string FileSafe(std::string_view in);
 
 std::FILE* OpenFile(const std::filesystem::path& path, const char* mode);  // shared on Windows
-bool WriteAll(std::FILE* f, std::string_view data);  // writes, flushes, syncs, closes
+std::FILE* OpenNewFile(const std::filesystem::path& path);  // fails if the path exists
+bool WriteAll(std::FILE* f, std::string_view data);         // writes, flushes, syncs, closes
 std::optional<std::string> ReadFile(const std::filesystem::path& path);
-// Writes `data` to path.tmp, syncs it, and renames it over `path`.
-bool ReplaceFileContents(const std::filesystem::path& path, std::string_view data,
-                         std::string& error);
+struct FileState {
+  bool exists = false;
+  uintmax_t size = 0;
+  std::filesystem::file_time_type modified;
+  bool operator==(const FileState&) const = default;
+};
+
+std::optional<FileState> ReadFileState(const std::filesystem::path& path);
+// Exclusively creates a temporary file beside `path`, syncs it, and replaces `path` if it is
+// still as expected. An occupied path.tmp is left in place.
+// Returns the prepared file's state on success.
+std::optional<FileState> ReplaceFileContents(const std::filesystem::path& path,
+                                             std::string_view data, std::string& error,
+                                             std::optional<FileState> expected = std::nullopt);
 
 }  // namespace gml::archipelago::text
 

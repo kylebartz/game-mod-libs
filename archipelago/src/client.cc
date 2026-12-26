@@ -346,8 +346,49 @@ struct Client::Impl {
     }
   }
 
+  static bool HasNewProgress(std::span<const LogEntry> source, const CheckLog& known) {
+    return std::ranges::any_of(source, [&](const LogEntry& entry) {
+      return (entry.kind == LogEntry::Kind::kCheck && !known.HasCheck(entry.location)) ||
+             (entry.kind == LogEntry::Kind::kGoal && !known.HasGoal());
+    });
+  }
+
+  [[nodiscard]] bool RefreshBindingLog() {
+    CheckLog fresh;
+    OpenLog(fresh, log.Owner());
+    if (fresh.Writable()) fresh.MergeFrom(log);
+    if (!fresh.Writable() || fresh.Unwritten() != 0) {
+      ReportOperationError("could not complete the Archipelago binding decision");
+      return false;
+    }
+
+    const bool new_progress = HasNewProgress(fresh.Entries(), log);
+    // The game must see newly recovered checks before it can approve this slot.
+    log.Swap(fresh);
+    if (new_progress && cfg.confirm_bind) {
+      ProposeBinding();
+      return false;
+    }
+    return true;
+  }
+
+  [[nodiscard]] bool DestinationReady(CheckLog& bound) {
+    if (bound.ReplacementInstalled()) return true;
+    if (!bound.Writable() || bound.Unwritten() != 0 || !bound.FileUnchanged()) return false;
+    if (log.Entries().empty()) return true;
+
+    // The merge added nothing. Verify that the existing file still contains the checks.
+    CheckLog durable;
+    OpenLog(durable, bound.Owner());
+    if (!durable.Writable() || HasNewProgress(log.Entries(), durable)) return false;
+    bound.Swap(durable);
+    return true;
+  }
+
   // An unbound save meets its slot: bind it, and merge its own log into the slot's.
   void Bind() {
+    if (log.IsOpen() && !RefreshBindingLog()) return;
+
     SaveBinding b = Binding();
     b.seed = session_seed;
     b.slot = session_slot;
@@ -371,7 +412,25 @@ struct Client::Impl {
     events.reserve(events.size() + 1);
     event::SaveBound bound_event{.binding = b, .merged_checks = 0};
     if (before_operation) before_operation(Operation::kBind);
-    if (log.IsOpen()) bound_event.merged_checks = bound.MergeFrom(log);
+    bool merge_interrupted = false;
+    if (log.IsOpen()) {
+      if (!log.FileUnchanged()) {
+        ReportOperationError("could not complete the Archipelago binding decision");
+        return;
+      }
+
+      try {
+        bound_event.merged_checks = bound.MergeFrom(log);
+        if (before_operation) before_operation(Operation::kAfterLogMerge);
+      } catch (...) {
+        if (!bound.ReplacementInstalled()) throw;
+        merge_interrupted = true;
+      }
+      if (!DestinationReady(bound)) {
+        ReportOperationError("could not complete the Archipelago binding decision");
+        return;
+      }
+    }
 
     // Poll cannot see this event before the commit under m.
     Emit(std::move(bound_event));
@@ -385,15 +444,18 @@ struct Client::Impl {
     mismatch_reported = rollback_reported = false;
 
     ForwardLogWarnings();
-    FinishBinding(bound);
+    FinishBinding(bound, merge_interrupted);
   }
 
-  void FinishBinding(const CheckLog& unbound) {
+  void FinishBinding(const CheckLog& unbound, bool merge_interrupted) {
     if (before_operation) before_operation(Operation::kAfterBind);
     const auto& b = Binding();
     // The unbound log is renamed, never deleted: it shows which slot its checks went to.
     std::error_code ec;
-    if (unbound.IsOpen() && std::filesystem::exists(unbound.Path(), ec)) {
+    if (unbound.IsOpen() && (merge_interrupted || log.Unwritten() != 0 || !log.FileUnchanged() ||
+                             !unbound.FileUnchanged())) {
+      LogEvent(Level::kWarning, "could not verify the completed check merge; kept the unbound log");
+    } else if (unbound.IsOpen() && std::filesystem::exists(unbound.Path(), ec)) {
       auto target =
           unbound.Path().parent_path() / CheckLog::MergedFileName(b.save_id, b.seed, b.slot);
       for (int n = 2; std::filesystem::exists(target, ec); ++n) {
@@ -841,11 +903,17 @@ struct Client::Impl {
                        .slot_name = binding.slot_name,
                        .save_id = {}}
             : LogOwner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = binding.save_id};
+    const bool same_log = log.IsOpen() && log.Owner().SameOwner(owner);
     std::optional<CheckLog> prior_log;
-    if (!log.IsOpen() || !log.Owner().SameOwner(owner)) {
+    if (!same_log || owner.Unbound()) {
       prior_log.emplace();
       OpenLog(*prior_log, owner);
-      log.Swap(*prior_log);
+      if (same_log && log.Writable() && !prior_log->Writable()) {
+        prior_log.reset();
+      } else {
+        if (same_log) prior_log->MergeFrom(log);
+        log.Swap(*prior_log);
+      }
     }
 
     try {

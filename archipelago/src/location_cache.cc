@@ -174,7 +174,7 @@ bool LocationCache::Write(std::string& error) {
 
   std::error_code ec;
   if (path_.has_parent_path()) std::filesystem::create_directories(path_.parent_path(), ec);
-  return text::ReplaceFileContents(path_, Format(seed_, slot_, entries), error);
+  return text::ReplaceFileContents(path_, Format(seed_, slot_, entries), error).has_value();
 }
 
 std::vector<int64_t> LocationCache::Locations() const {

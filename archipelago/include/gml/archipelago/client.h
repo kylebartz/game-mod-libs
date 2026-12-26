@@ -244,6 +244,7 @@ class Client {
   enum class Operation : uint8_t {
     kPropose,
     kBind,
+    kAfterLogMerge,
     kAfterBind,
     kConnect,
     kDisconnect,

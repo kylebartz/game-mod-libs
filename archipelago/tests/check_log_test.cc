@@ -58,6 +58,31 @@ void TouchLater(const fs::path& p) {
 
 }  // namespace
 
+TEST_CASE("log_open_rejects_an_unreadable_path") {
+  const auto path = TempFile("directory.checks");
+  REQUIRE(fs::create_directory(path));
+  CheckLog log;
+  CHECK(log.Open(path, kBinding) == CheckLog::OpenResult::kFailed);
+  CHECK_FALSE(log.Writable());
+  CHECK(fs::is_directory(path));
+}
+
+TEST_CASE("log_replacement_keeps_a_file_linked_from_the_temporary_path") {
+  const auto destination = TempFile("slot.checks");
+  const auto other = destination.parent_path() / "other.checks";
+  auto temporary = destination;
+  temporary += ".tmp";
+  Write(destination, "existing destination");
+  Write(other, "existing other log");
+  fs::create_hard_link(other, temporary);
+
+  std::string error;
+  REQUIRE(gml::archipelago::text::ReplaceFileContents(destination, "replacement", error));
+  CHECK_EQ(Read(destination), "replacement");
+  CHECK_EQ(Read(other), "existing other log");
+  CHECK_EQ(Read(temporary), "existing other log");
+}
+
 TEST_CASE("log_creates_file_with_header") {
   auto path = TempFile("checks.txt");
   CheckLog log;

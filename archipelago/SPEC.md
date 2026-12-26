@@ -127,11 +127,18 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     queued. Its caller reports the error and can close the client to ensure the socket is stopped.
 *   Declined, the save stays unbound and is proposed again on the next `Connect()` (not again in
     the same connection).
-*   Confirmed, the save binds: its own log is merged into the slot's log (one write), the merged
-    checks are sent, own-world items the game gave while unbound are kept in `pickups` for the
+*   Confirmed, the save binds: its own log is merged into the slot's log with an atomic file
+    replacement, the merged checks are sent, own-world items the game gave while unbound are kept
+    in `pickups` for the
     slot, the unbound file is renamed to `merged-<save id>-into-<seed>-<slot>.checks`
     (with `.2`, `.3`, ... if that name exists), and `event::SaveBound` carries the new binding. The
-    file is never deleted: it shows which slot its checks went to.
+    file is never deleted: it shows which slot its checks went to. If the unbound log is
+    unreadable or changed on disk before the merge, or the merged checks cannot be saved, the
+    save stays unbound and its original log is kept in place. After repair, reloading the save
+    reads the log again and keeps any checks held in memory for that save. Confirmation also rereads
+    the source and requires another approval if that reveals new checks. If the slot replacement
+    was installed but the merge cannot be verified afterwards, the client stays bound to that slot
+    and leaves the source file in place for recovery.
 *   Both orders work: connect and then start a new game, or start a new game, play offline and
     connect later.
 
@@ -447,7 +454,7 @@ goal 2026-12-21T19:30:00Z 0.3.0
 *   `<seed>`, `<save id>` and `<mod version>` are single words. `<name>` is the rest of the line,
     so it may contain spaces. In all of them, `%`, control characters and (except in the name)
     spaces are written as `%XX` (hex of the UTF-8 byte); everything else is written as is.
-*   Each write appends whole lines and flushes them to disk. Each (kind, location) appears at most
+*   A check append writes whole lines and flushes them to disk. Each (kind, location) appears at most
     once.
 *   A write that fails (another program holds the file with a share mode that denies writers or
     an exclusive lock, the disk is full) is reported once as a warning. The entries stay in memory
@@ -487,7 +494,8 @@ An editor left open can save an older copy over the file while the game appends 
 library keeps every entry it has seen this session in memory, and before each write checks that
 the file is still what it last wrote (size and modification time). If not, it re-reads the file,
 keeps everything in it (unknown lines too), adds the entries from memory that are missing, writes
-the result to a temporary file, renames it over the log, and reports a warning.
+the result to a new temporary file, and checks again that the log has not changed before replacing
+it. A change at that check leaves the log intact and keeps the pending entries in memory.
 
 What that protects, exactly:
 

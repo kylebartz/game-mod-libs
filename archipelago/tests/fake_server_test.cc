@@ -714,6 +714,265 @@ TEST_CASE("fake_binding_failure_preserves_the_proposal_and_offline_checks") {
   CHECK_EQ(ChecksSent(server, 1001), 1U);
 }
 
+TEST_CASE("fake_failed_log_merge_keeps_offline_checks_across_restart") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  const auto room = RoomWith(0);
+  const auto save = ap::SaveBinding::Create();
+  const auto unbound_path = dir.path / ap::CheckLog::UnboundFileName(save.save_id);
+  const auto slot_path = dir.path / ap::CheckLog::SlotFileName(room.seed, kSelf);
+  const ap::LogOwner slot{.seed = room.seed, .slot = kSelf, .slot_name = "Player", .save_id = {}};
+  bool remove_duplicate = false;
+  bool preserve_metadata = false;
+  bool obstruct_replacement = false;
+  SUBCASE("unreadable destination") { std::ofstream(slot_path) << "unreadable slot log"; }
+  SUBCASE("destination replaced by a directory") { obstruct_replacement = true; }
+  SUBCASE("previously logged check removed during confirmation") {
+    ap::CheckLog existing;
+    REQUIRE(existing.Open(slot_path, slot) == ap::CheckLog::OpenResult::kCreated);
+    REQUIRE(existing.AppendCheck(1001, "2026-12-21T18:00:00Z", "test"));
+    remove_duplicate = true;
+  }
+  SUBCASE("previously logged check replaced without changing metadata") {
+    ap::CheckLog existing;
+    REQUIRE(existing.Open(slot_path, slot) == ap::CheckLog::OpenResult::kCreated);
+    REQUIRE(existing.AppendCheck(1001, "2026-12-21T18:00:00Z", "test"));
+    remove_duplicate = true;
+    preserve_metadata = true;
+  }
+  {
+    fake::Server const server(room);
+    Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+      if (op == Operation::kBind && remove_duplicate) {
+        const auto file_size = fs::file_size(slot_path);
+        const auto modified = fs::last_write_time(slot_path);
+        auto contents = ap::CheckLog::FormatHeader(slot);
+        if (preserve_metadata) {
+          contents += ap::CheckLog::FormatEntry({.kind = ap::LogEntry::Kind::kCheck,
+                                                 .location = 1002,
+                                                 .time = "2026-12-21T18:00:00Z",
+                                                 .mod_version = "test"});
+        }
+        std::ofstream(slot_path, std::ios::binary) << contents;
+        if (preserve_metadata) {
+          REQUIRE(fs::file_size(slot_path) == file_size);
+          fs::last_write_time(slot_path, modified);
+        }
+      }
+      if (op == Operation::kBind && obstruct_replacement) {
+        REQUIRE(fs::remove(slot_path));
+        REQUIRE(fs::create_directory(slot_path));
+      }
+    });
+    g.bind = Game::Bind::kIgnore;
+    g.client.LoadSave(save);
+    REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+
+    g.client.Connect(server.Url(), "Player");
+    REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+    REQUIRE(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+    g.Frame();
+    CHECK_FALSE(g.client.Binding().Bound());
+    CHECK_EQ(g.Count<ap::event::SaveBound>(), 0U);
+    CHECK(fs::exists(unbound_path));
+
+    g.client.Say("after the failed merge");
+    REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+    CHECK_EQ(ChecksSent(server, 1001), 0U);
+  }
+
+  REQUIRE(fs::remove(slot_path));
+  fake::Server const server(room);
+  Game g(Game::MakeConfig(dir.path));
+  g.client.LoadSave(save);
+  CHECK(g.client.Collected(1001));
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::SaveBound>() == 1; }));
+  g.client.Say("after the successful merge");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+}
+
+TEST_CASE("fake_reloading_a_repaired_unbound_log_preserves_checks") {
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  Game g(Game::MakeConfig(dir.path));
+  const auto save = ap::SaveBinding::Create();
+  const auto path = dir.path / ap::CheckLog::UnboundFileName(save.save_id);
+  bool repair = false;
+  SUBCASE("previously unreadable") {
+    std::ofstream(path) << "unreadable unbound log";
+    repair = true;
+  }
+  SUBCASE("previously readable") {}
+  g.client.LoadSave(save);
+  REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+
+  if (repair) REQUIRE(fs::remove(path));
+  ap::CheckLog repaired;
+  const ap::LogOwner owner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = save.save_id};
+  REQUIRE(repaired.Open(path, owner) ==
+          (repair ? ap::CheckLog::OpenResult::kCreated : ap::CheckLog::OpenResult::kOpened));
+  REQUIRE(repaired.AppendCheck(1002, "2026-12-21T18:00:00Z", "test"));
+
+  g.client.UnloadSave();
+  g.client.LoadSave(save);
+  CHECK(g.client.Collected(1001));
+  CHECK(g.client.Collected(1002));
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  g.Frame();
+  CHECK(g.client.Binding().Bound());
+  g.client.Say("after binding the repaired log");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+  CHECK_EQ(ChecksSent(server, 1002), 1U);
+}
+
+TEST_CASE("fake_unbound_write_retries_survive_failed_reload") {
+  TempDir const dir;
+  const auto save = ap::SaveBinding::Create();
+  const auto path = dir.path / ap::CheckLog::UnboundFileName(save.save_id);
+  const auto backup = dir.path / "original.checks";
+  const ap::LogOwner owner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = save.save_id};
+  {
+    Game g(Game::MakeConfig(dir.path));
+    g.client.LoadSave(save);
+    fs::rename(path, backup);
+    REQUIRE(fs::create_directory(path));
+    REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+    g.client.UnloadSave();
+    g.client.LoadSave(save);
+    CHECK(g.client.Collected(1001));
+    REQUIRE(fs::remove(path));
+    fs::rename(backup, path);
+
+    CHECK(fake::WaitUntil([&] {
+      ap::CheckLog disk;
+      return disk.Open(path, owner) == ap::CheckLog::OpenResult::kOpened && disk.HasCheck(1001);
+    }));
+  }
+
+  Game reopened(Game::MakeConfig(dir.path));
+  reopened.client.LoadSave(save);
+  CHECK(reopened.client.Collected(1001));
+}
+
+TEST_CASE("fake_binding_refuses_changes_to_the_unbound_log_during_confirmation") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  const auto save = ap::SaveBinding::Create();
+  const auto path = dir.path / ap::CheckLog::UnboundFileName(save.save_id);
+  const ap::LogOwner owner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = save.save_id};
+  bool append_once = true;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op != Operation::kBind || !std::exchange(append_once, false)) return;
+    ap::CheckLog other;
+    REQUIRE(other.Open(path, owner) == ap::CheckLog::OpenResult::kOpened);
+    REQUIRE(other.AppendCheck(1002, "2026-12-21T18:00:00Z", "test"));
+  });
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(save);
+  REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  REQUIRE(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+  CHECK_FALSE(g.client.Binding().Bound());
+  CHECK(fs::exists(path));
+  g.client.Say("after the stale binding attempt");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 0U);
+  CHECK_EQ(ChecksSent(server, 1002), 0U);
+
+  g.client.UnloadSave();
+  g.client.LoadSave(save);
+  CHECK(g.client.Collected(1001));
+  CHECK(g.client.Collected(1002));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  REQUIRE(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+  CHECK(g.client.Binding().Bound());
+  g.client.Say("after retrying with both checks");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 2; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+  CHECK_EQ(ChecksSent(server, 1002), 1U);
+}
+
+TEST_CASE("fake_binding_rereads_an_unbound_log_with_unchanged_metadata") {
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  Game g(Game::MakeConfig(dir.path));
+  g.bind = Game::Bind::kIgnore;
+  const auto save = ap::SaveBinding::Create();
+  const auto path = dir.path / ap::CheckLog::UnboundFileName(save.save_id);
+  const ap::LogOwner owner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = save.save_id};
+  g.client.LoadSave(save);
+  REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+  bool reload = false;
+  SUBCASE("reopen on reload") { reload = true; }
+  SUBCASE("reread at confirmation") {}
+
+  const auto size = fs::file_size(path);
+  const auto modified = fs::last_write_time(path);
+  const ap::LogEntry other{.kind = ap::LogEntry::Kind::kCheck,
+                           .location = 1002,
+                           .time = "2026-12-21T18:00:00Z",
+                           .mod_version = "test-1"};
+  std::ofstream(path, std::ios::binary)
+      << ap::CheckLog::FormatHeader(owner) << ap::CheckLog::FormatEntry(other);
+  REQUIRE(fs::file_size(path) == size);
+  fs::last_write_time(path, modified);
+
+  if (reload) {
+    g.client.UnloadSave();
+    g.client.LoadSave(save);
+    CHECK(g.client.Collected(1001));
+    CHECK(g.client.Collected(1002));
+  }
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  auto proposal = g.LastProposal().proposal_id;
+  if (!reload) {
+    REQUIRE(g.client.AnswerBind(proposal, ap::BindDecision::kConfirm));
+    CHECK_FALSE(g.client.Binding().Bound());
+    CHECK(g.client.Collected(1001));
+    CHECK(g.client.Collected(1002));
+    CHECK_FALSE(g.client.AnswerBind(proposal, ap::BindDecision::kConfirm));
+    REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+    CHECK_EQ(g.LastProposal().unbound_checks, 2U);
+    proposal = g.LastProposal().proposal_id;
+  }
+  REQUIRE(g.client.AnswerBind(proposal, ap::BindDecision::kConfirm));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::SaveBound>() == 1; }));
+  g.client.Say("after both checks merge");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+  CHECK_EQ(ChecksSent(server, 1002), 1U);
+}
+
+TEST_CASE("fake_binding_survives_an_exception_after_log_installation") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  Game g(Game::MakeConfig(dir.path), [](Operation op) {
+    if (op == Operation::kAfterLogMerge) InjectFailure();
+  });
+  const auto save = ap::SaveBinding::Create();
+  const auto path = dir.path / ap::CheckLog::UnboundFileName(save.save_id);
+  g.client.LoadSave(save);
+  REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+  g.bind = Game::Bind::kIgnore;
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  REQUIRE(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+  CHECK(g.client.Binding().Bound());
+  CHECK_EQ(g.client.Binding().slot, kSelf);
+  CHECK(fs::is_regular_file(path));
+  g.client.Say("after the log installation fault");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+}
+
 TEST_CASE("fake_binding_retains_live_items_after_followup_failure") {
   using Operation = ap::ClientTestAccess::Operation;
   TempDir const dir;

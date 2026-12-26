@@ -93,7 +93,7 @@ class CheckLog {
   // Records the server's confirmation of logged checks, in one write. Returns how many were new.
   size_t AppendConfirmed(std::span<const int64_t> locations, std::string_view time);
   // Adds the checks and goal of another log (an unbound save's) that this one lacks, in one
-  // write. Returns how many were added.
+  // replacement of the destination file. Returns how many were added in memory.
   size_t MergeFrom(const CheckLog& other);
 
   [[nodiscard]] bool HasCheck(int64_t location) const { return checks_.contains(location); }
@@ -107,6 +107,10 @@ class CheckLog {
   [[nodiscard]] const std::string& Error() const { return error_; }
   [[nodiscard]] const std::filesystem::path& Path() const { return path_; }
   [[nodiscard]] const LogOwner& Owner() const { return owner_; }
+  // Whether the file still has the size and timestamp of the last successful read or write.
+  [[nodiscard]] bool FileUnchanged() const;
+  // Whether the last write installed a replacement, even if verification then failed.
+  [[nodiscard]] bool ReplacementInstalled() const { return replacement_installed_; }
 
   // Entries that couldn't be written yet (the file was locked, the disk full, ...). They are kept
   // in memory, written with the next write, and RetryWrites() tries again on its own.
@@ -118,16 +122,17 @@ class CheckLog {
 
  private:
   bool Remember(const LogEntry& entry);  // false if already known
-  bool Write(const std::vector<LogEntry>& entries);
-  [[nodiscard]] bool FileUnchanged() const;
-  bool MergeAndRewrite(std::string& why);
+  bool Write(const std::vector<LogEntry>& entries, bool replace = false);
+  bool MergeAndRewrite(std::string& why, bool changed);
   void RememberFileState();
+  [[nodiscard]] bool RememberWrittenFile(uintmax_t expected_size);
   void Warn(std::string message);
 
   std::filesystem::path path_;
   LogOwner owner_;
   bool open_ = false;
   bool writable_ = false;
+  bool replacement_installed_ = false;
   bool ends_with_newline_ = true;
   std::string error_;
   std::vector<LogEntry> entries_;
