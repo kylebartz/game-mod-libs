@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -76,6 +77,7 @@ struct Connected {
   std::string seed, slot_name;
   std::string slot_data;  // JSON text
   std::vector<int64_t> checked_locations, missing_locations;
+  uint64_t connection_id = 0;  // identity of this slot connection within the Session
 };
 struct Disconnected {};
 struct Refused {
@@ -166,6 +168,10 @@ class Session {
   // create_as_hint: 0 none, 1 hints, 2 hints, announcing only new ones.
   void LocationScouts(const std::vector<int64_t>& locations, int create_as_hint = 0);
   void StatusUpdate(int status);  // ClientStatus: 5 connected, 10 ready, 20 playing, 30 goal
+  // Discards queued progress if the slot connection that owned it has closed or changed.
+  // Returns false if the command could not be queued.
+  [[nodiscard]] bool SendProgress(uint64_t connection_id, const std::vector<int64_t>& locations,
+                                  std::optional<int> status) noexcept;
   void Say(std::string text);
   // Kept for later connections too; sent with ConnectUpdate when connected.
   void SetTags(const std::vector<std::string>& tags);
@@ -189,7 +195,12 @@ class Session {
 
  private:
   friend class Client;
-  // For gml::archipelago only: these run on the I/O thread, without the session's lock.
+  // A fake server can delay a packet, but cannot hold this thread after the packet is handled
+  // and before it dispatches queued sends. The test uses public calls and asserts on the wire.
+  // std-exception: testing -- Control dispatch timing and inject enqueue failures
+  // deterministically.
+  friend struct SessionTestAccess;
+  // The event, slot and tick hooks run on the I/O thread without the session's lock.
   struct Hooks {
     // Every event, in order, after the packet that caused it was handled. Return true to queue
     // it for Poll() too.
@@ -197,9 +208,28 @@ class Session {
     // On RoomInfo: the slot to send Connect for, or nullopt to send none.
     std::function<std::optional<std::string>(const std::string& seed)> slot;
     std::function<void()> tick;  // every turn of the I/O loop, after the packets
+    // Test fault injection on the thread that called SendProgress, before enqueueing.
+    std::function<void()> before_progress;
+    // Test fault injection before queueing a probe, on the I/O thread.
+    std::function<void()> before_probe;
+    std::function<void()> before_dispatch_progress;
   };
   Session(SessionConfig config, Hooks hooks);
+  struct ConnectRequest {
+    std::string server;
+    std::string slot_name;
+    std::string password;
+  };
+  [[nodiscard]] bool TryConnect(ConnectRequest connection) noexcept;
+  [[nodiscard]] bool TryDisconnect() noexcept;
+  void ReportPostFailure(const char* message) noexcept;
+  [[nodiscard]] bool QueueProgress(uint64_t connection, const std::vector<int64_t>& locations,
+                                   std::optional<int> status, bool is_resend) noexcept;
+  [[nodiscard]] bool ProgressDispatchFailed(uint64_t connection) const;
+  [[nodiscard]] bool QueueProbe(uint64_t connection, std::string_view marker,
+                                uint64_t round) noexcept;
   void ConnectSlot();  // sends Connect again now (the slot to connect changed)
+  [[nodiscard]] bool IsConnected(uint64_t connection_id) const;
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

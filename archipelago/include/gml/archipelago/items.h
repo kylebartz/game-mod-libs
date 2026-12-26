@@ -179,9 +179,9 @@ class ItemTracker {
   // this save (catch-up); entries appended later are live.
   void OnConnected();
   ItemLedger::Result OnReceived(int64_t index, std::span<const Item> items);
-  void ResetSession();                          // a different room or slot
-  void UseCachedList(std::vector<Item> items);  // offline: the list as last seen (not live)
-  void UseLiveList(const ItemLedger& ledger);   // the session's list, for this save's slot
+  void ResetSession();                           // a different room or slot
+  void UseCachedList(std::vector<Item> items);   // offline: the list as last seen (not live)
+  void UseLiveList(ItemLedger ledger) noexcept;  // the session's list, for this save's slot
   const ItemLedger& Ledger() const { return ledger_; }
 
   Verdict Verify() const;

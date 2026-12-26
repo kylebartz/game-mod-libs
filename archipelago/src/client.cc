@@ -10,10 +10,12 @@
 #include "gml/archipelago/client.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -50,7 +52,8 @@ constexpr const char* kHintsMarker = "gml_archipelago_hints";
 
 // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding) -- session is last, destroyed first
 struct Client::Impl {
-  explicit Impl(Config c) : cfg(std::move(c)) {
+  Impl(Config c, std::function<void(Operation)> before)
+      : cfg(std::move(c)), before_operation(std::move(before)) {
     if (cfg.cache_dir.empty()) cfg.cache_dir = cfg.check_log_dir;
 
     SessionConfig sc;
@@ -64,7 +67,15 @@ struct Client::Impl {
     Session::Hooks hooks;
     hooks.event = [this](SessionEvent& e) { return OnEvent(e); };
     hooks.slot = [this](const std::string& seed) { return SlotFor(seed); };
-    hooks.tick = [this] { Tick(); };
+    hooks.tick = [this] {
+      Tick();
+      if (before_operation) before_operation(Operation::kAfterTick);
+    };
+    if (before_operation) {
+      hooks.before_progress = [this] { before_operation(Operation::kSendProgress); };
+      hooks.before_probe = [this] { before_operation(Operation::kQueueProbe); };
+      hooks.before_dispatch_progress = [this] { before_operation(Operation::kDispatchProgress); };
+    }
 
     std::scoped_lock const lock(m);  // the hooks wait for `session`
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory) -- the constructor is private to Client
@@ -72,13 +83,15 @@ struct Client::Impl {
   }
 
   Config cfg;
+  std::function<void(Operation)> before_operation;
   mutable std::mutex m;
   std::vector<Event> events;
   std::string slot_name;  // from Connect(), for an unbound save
 
   enum class Save : uint8_t { kNone, kUnbound, kProposed, kBound } save = Save::kNone;
-  ItemTracker tracker;  // the loaded save's binding, and the session's item list
-  CheckLog log;         // the loaded save's: its slot's log, or its own while unbound
+  uint64_t proposal_id = 0;  // incremented on every BindProposed
+  ItemTracker tracker;       // the loaded save's binding, and the session's item list
+  CheckLog log;              // the loaded save's: its slot's log, or its own while unbound
   LocationCache locations;
   std::string locations_seed;
   int locations_slot = -1;
@@ -88,6 +101,7 @@ struct Client::Impl {
   std::pair<uint64_t, size_t> items_cached{~0ULL, 0};  // the list items_cache was updated with
 
   // The current (or last) slot session, and what it learned.
+  uint64_t connection_id = 0;
   bool slot_connected = false;
   bool frame_dirty = false;  // re-check items once the session has handled the whole frame
   std::string session_seed;
@@ -109,6 +123,7 @@ struct Client::Impl {
   uint64_t resend_round = 0;
   uint64_t probed_round = 0;  // the round the last probe was sent for (0: none)
   bool resync_ready = false;
+  bool resend_failed = false;
   // Names: from a connection until the scout's answer and the data packages it needs are in,
   // confirmations wait, so their contents carry names.
   bool names_pending = false;
@@ -126,6 +141,13 @@ struct Client::Impl {
   void LogEvent(Level level, std::string text) {
     Emit(event::Log{.level = level, .text = std::move(text)});
   }
+  void ReportOperationError(const char* message) noexcept {
+    try {
+      LogEvent(Level::kError, message);
+    } catch (...) {
+      return;  // There may also be no storage available for a diagnostic.
+    }
+  }
   void ForwardLogWarnings() {
     for (auto& w : log.TakeWarnings()) LogEvent(Level::kWarning, std::move(w));
   }
@@ -135,27 +157,29 @@ struct Client::Impl {
   bool SessionMatchesSave() const {
     return save == Save::kBound && session_seed == Binding().seed && session_slot == Binding().slot;
   }
-  bool Active() const { return slot_connected && SessionMatchesSave(); }
+  bool Active() const {
+    return slot_connected && SessionMatchesSave() && session->IsConnected(connection_id);
+  }
   bool CacheIsSaves() const {
     return save == Save::kBound && locations_seed == Binding().seed &&
            locations_slot == Binding().slot;
   }
 
-  void OpenLog(const LogOwner& owner) {
-    if (log.IsOpen() && log.Owner().SameOwner(owner)) return;  // keeps what it remembers
+  void OpenLog(CheckLog& destination, const LogOwner& owner) {
+    if (destination.IsOpen() && destination.Owner().SameOwner(owner)) return;
 
     if (cfg.check_log_dir.empty()) {
       LogEvent(Level::kError, "Config::check_log_dir is not set; checks are not saved");
-      log = CheckLog();
+      destination = CheckLog();
       return;
     }
 
     auto name = owner.Unbound() ? CheckLog::UnboundFileName(owner.save_id)
                                 : CheckLog::SlotFileName(owner.seed, owner.slot);
-    auto result = log.Open(cfg.check_log_dir / name, owner);
-    ForwardLogWarnings();
+    auto result = destination.Open(cfg.check_log_dir / name, owner);
+    for (auto& warning : destination.TakeWarnings()) LogEvent(Level::kWarning, std::move(warning));
     if (result == CheckLog::OpenResult::kUnreadable || result == CheckLog::OpenResult::kFailed) {
-      LogEvent(Level::kError, log.Error() +
+      LogEvent(Level::kError, destination.Error() +
                                   ". Checks are kept in memory and sent, but not saved until it is "
                                   "fixed.");
     }
@@ -163,17 +187,21 @@ struct Client::Impl {
 
   void LoadLocations(const std::string& seed, int slot) {
     if (locations_seed == seed && locations_slot == slot) return;
-    locations_seed = seed;
-    locations_slot = slot;
-
+    std::string next_seed = seed;
+    if (before_operation) before_operation(Operation::kLoadLocations);
     auto path = cfg.cache_dir / LocationCache::FileName(seed, slot);
+    LocationCache next;
     std::error_code ec;
-    if (!locations.Load(path, seed, slot) && std::filesystem::exists(path, ec)) {
+    if (!next.Load(path, seed, slot) && std::filesystem::exists(path, ec)) {
       LogEvent(Level::kWarning, path.string() +
                                     " is damaged and is not used; it is rewritten "
                                     "at the next connection");
     }
 
+    static_assert(std::is_nothrow_move_assignable_v<LocationCache>);
+    locations = std::move(next);
+    locations_seed.swap(next_seed);
+    locations_slot = slot;
     FillNames();  // names that were missing when it was written, if known by now
   }
 
@@ -216,7 +244,7 @@ struct Client::Impl {
 
   ResyncPlan Plan() const {
     if (save != Save::kBound || !tracker.Ledger().Live() || !tracker.RolledBack()) return {};
-    if (!resync_ready) {
+    if (!resync_ready || !Active() || session->ProgressDispatchFailed(connection_id)) {
       ResyncPlan p;
       p.preview.status = ResyncPreview::Status::kNotReady;
       return p;
@@ -253,21 +281,17 @@ struct Client::Impl {
   // What to do about the loaded save now that the session's slot is known. Returns true if the
   // slot should be connected again as the save's own slot.
   bool EvaluateSave() {
+    if (!session->IsConnected(connection_id)) return false;
     switch (save) {
       case Save::kNone:
         return false;
       case Save::kUnbound:
       case Save::kProposed:
-        if (declined.contains({session_seed, session_slot})) return false;
         if (!cfg.confirm_bind) {
-          Bind();
-          return false;
+          TryBind();
+        } else {
+          ProposeBinding();
         }
-        save = Save::kProposed;
-        Emit(event::BindProposed{.seed = session_seed,
-                                 .slot = session_slot,
-                                 .slot_name = session_slot_name,
-                                 .unbound_checks = log.Checks().size()});
         return false;
       case Save::kBound:
         break;
@@ -294,11 +318,35 @@ struct Client::Impl {
                                .server_slot = slot});
   }
 
+  void ProposeBinding() noexcept {
+    // An old ID must never become usable with the new save or connection.
+    save = Save::kUnbound;
+    try {
+      if (declined.contains({session_seed, session_slot})) return;
+      if (before_operation) before_operation(Operation::kPropose);
+      const auto next_id = proposal_id + 1;
+      Emit(event::BindProposed{.seed = session_seed,
+                               .slot = session_slot,
+                               .slot_name = session_slot_name,
+                               .unbound_checks = log.Checks().size(),
+                               .proposal_id = next_id});
+      proposal_id = next_id;
+      save = Save::kProposed;
+    } catch (...) {
+      ReportOperationError("could not prepare an Archipelago binding proposal");
+    }
+  }
+
+  void TryBind() noexcept {
+    try {
+      Bind();
+    } catch (...) {
+      ReportOperationError("could not complete the Archipelago binding decision");
+    }
+  }
+
   // An unbound save meets its slot: bind it, and merge its own log into the slot's.
   void Bind() {
-    CheckLog const unbound = std::move(log);
-    log = CheckLog();
-
     SaveBinding b = Binding();
     b.seed = session_seed;
     b.slot = session_slot;
@@ -313,15 +361,35 @@ struct Client::Impl {
       given.push_back(p);
     }
     b.pickups = std::move(given);
+    ItemLedger live_items = session_items;
 
-    tracker.Load(b);
+    // Keep the active log and proposal until the new log and SaveBound event are ready.
+    CheckLog bound;
+    OpenLog(bound,
+            LogOwner{.seed = b.seed, .slot = b.slot, .slot_name = b.slot_name, .save_id = {}});
+    events.reserve(events.size() + 1);
+    event::SaveBound bound_event{.binding = b, .merged_checks = 0};
+    if (before_operation) before_operation(Operation::kBind);
+    if (log.IsOpen()) bound_event.merged_checks = bound.MergeFrom(log);
+
+    // Poll cannot see this event before the commit under m.
+    Emit(std::move(bound_event));
+    log.Swap(bound);
+    static_assert(std::is_nothrow_move_constructible_v<SaveBinding>);
+    static_assert(std::is_nothrow_move_assignable_v<SaveBinding>);
+    tracker.Load(std::move(b));  // no held entries to allocate
+    static_assert(std::is_nothrow_move_assignable_v<ItemLedger>);
+    tracker.UseLiveList(std::move(live_items));
     save = Save::kBound;
     mismatch_reported = rollback_reported = false;
 
-    OpenLog(LogOwner{.seed = b.seed, .slot = b.slot, .slot_name = b.slot_name, .save_id = {}});
-    size_t const merged = unbound.IsOpen() ? log.MergeFrom(unbound) : 0;
     ForwardLogWarnings();
+    FinishBinding(bound);
+  }
 
+  void FinishBinding(const CheckLog& unbound) {
+    if (before_operation) before_operation(Operation::kAfterBind);
+    const auto& b = Binding();
     // The unbound log is renamed, never deleted: it shows which slot its checks went to.
     std::error_code ec;
     if (unbound.IsOpen() && std::filesystem::exists(unbound.Path(), ec)) {
@@ -339,8 +407,6 @@ struct Client::Impl {
     }
 
     LoadLocations(b.seed, b.slot);
-    AttachItemList();
-    Emit(event::SaveBound{.binding = b, .merged_checks = merged});
     Recheck();
   }
 
@@ -373,15 +439,39 @@ struct Client::Impl {
   // The whole log and the goal, as on every connect. LocationChecks is idempotent.
   void SendEverything() {
     if (!Active()) return;
-    auto ids = ValidIds(log.Checks());
-    ++resend_round;  // a rollback's re-sync waits for the server to process these
     resync_ready = false;
-    session->LocationChecks(ids);
-    if (log.HasGoal()) session->StatusUpdate(kGoal);
+    resend_failed = true;
+    try {
+      if (QueueProgress(log.Checks(), log.HasGoal() ? std::optional(kGoal) : std::nullopt, true)) {
+        resend_failed = false;
+        ++resend_round;  // re-sync waits for the server to process these
+      }
+    } catch (...) {
+      ProgressFailed();
+    }
+  }
+
+  [[nodiscard]] bool QueueProgress(std::span<const int64_t> ids, std::optional<int> status,
+                                   bool is_resend = false) noexcept {
+    try {
+      if (before_operation) before_operation(Operation::kPrepareProgress);
+      if (session->QueueProgress(connection_id, ValidIds(ids), status, is_resend)) return true;
+    } catch (...) {
+      ProgressFailed();
+      return false;
+    }
+    ProgressFailed();
+    return false;
+  }
+
+  void ProgressFailed() noexcept {
+    resync_ready = false;
+    resend_failed = true;
+    ReportOperationError("could not queue Archipelago progress for this connection");
   }
 
   // Only IDs the slot has; the others are reported and not sent.
-  std::vector<int64_t> ValidIds(const std::vector<int64_t>& ids) {
+  std::vector<int64_t> ValidIds(std::span<const int64_t> ids) {
     std::vector<int64_t> out;
     for (auto id : ids) {
       if (slot_locations.contains(id)) {
@@ -394,10 +484,25 @@ struct Client::Impl {
     return out;
   }
 
+  [[nodiscard]] std::optional<LocationContents> LookupLocation(int64_t location) {
+    if (!CacheIsSaves()) return std::nullopt;
+    auto contents = locations.Lookup(location);
+    if (contents && contents->item_name.empty()) {
+      try {
+        if (before_operation) before_operation(Operation::kFallbackName);
+        if (auto name = session->ItemName(contents->item, contents->game)) {
+          contents->item_name = std::move(*name);
+        }
+      } catch (...) {
+        ReportOperationError("could not look up the Archipelago item name");
+        return contents;  // The check can still be reported with its item ID.
+      }
+    }
+    return contents;
+  }
+
   void EmitConfirmed(int64_t location) {
-    std::optional<LocationContents> contents;
-    if (CacheIsSaves()) contents = locations.Lookup(location);
-    Emit(event::CheckConfirmed{.location = location, .contents = std::move(contents)});
+    Emit(event::CheckConfirmed{.location = location, .contents = LookupLocation(location)});
   }
   void ReleaseConfirms() {
     names_pending = false;
@@ -407,7 +512,9 @@ struct Client::Impl {
   // The data packages the cache's names need: the own game's, and the receivers' games.
   void RequestPackages() {
     std::set<std::string> games{cfg.game};
-    for (const auto& g : locations.GamesWithoutNames()) games.insert(g);
+    if (locations_seed == session_seed && locations_slot == session_slot) {
+      for (const auto& g : locations.GamesWithoutNames()) games.insert(g);
+    }
 
     std::vector<std::string> fetch;
     for (const auto& g : games) {
@@ -494,14 +601,28 @@ struct Client::Impl {
       ForwardLogWarnings();
     }
 
-    if (rollback_reported && slot_connected && probed_round != resend_round) {
-      probed_round = resend_round;
-      resync_ready = false;
-      session->Sync();
-      session->Get({kProbe}, json{{kProbe, static_cast<int64_t>(probed_round)}}.dump());
+    if (rollback_reported && Active() && !resend_failed && probed_round != resend_round) {
+      QueueResyncProbe();
     }
 
     SendHints();
+  }
+
+  void QueueResyncProbe() noexcept {
+    resync_ready = false;
+    try {
+      if (before_operation) before_operation(Operation::kPrepareProbe);
+      if (session->QueueProbe(connection_id, kProbe, resend_round)) {
+        probed_round = resend_round;
+        return;
+      }
+    } catch (...) {
+      resend_failed = true;
+      ReportOperationError("could not queue the Archipelago readiness probe");
+      return;
+    }
+    resend_failed = true;
+    ReportOperationError("could not queue the Archipelago readiness probe");
   }
 
   // One LocationScouts (create_as_hint 2) for the locations asked for since the last one.
@@ -542,6 +663,10 @@ struct Client::Impl {
   }
 
   void OnSlotConnected(event::Connected& c) {
+    // Retain the handshake as the owner of its frame's items and confirmations even
+    // if the session is retiring. A retiring slot cannot make a proposal or send.
+    // A declined room may reconnect without producing another proposal.
+    if (save == Save::kProposed) save = Save::kUnbound;
     if (c.seed != session_seed || c.slot != session_slot) {  // another room or slot
       session_items.Reset();
       items_cache = ItemListCache();
@@ -555,6 +680,7 @@ struct Client::Impl {
     session_team = c.team;
     session_slot = c.slot;
     session_slot_name = c.slot_name;
+    connection_id = c.connection_id;
     slot_connected = true;
     hints_known = false;
     hints_requested.clear();
@@ -562,13 +688,19 @@ struct Client::Impl {
     server_checked.insert(c.checked_locations.begin(), c.checked_locations.end());
     slot_locations = {c.checked_locations.begin(), c.checked_locations.end()};
     slot_locations.insert(c.missing_locations.begin(), c.missing_locations.end());
-    LoadLocations(c.seed, c.slot);
+    try {
+      LoadLocations(c.seed, c.slot);
+    } catch (...) {
+      ReportOperationError("could not load the Archipelago location cache");
+    }
 
+    const bool was_bound = save == Save::kBound;
     bool const reconnect = EvaluateSave();
-    if (SessionMatchesSave()) tracker.UseLiveList(session_items);
+    if (was_bound && SessionMatchesSave()) tracker.UseLiveList(session_items);
     Emit(std::move(c));
     frame_dirty = true;
 
+    if (!session->IsConnected(connection_id)) return;
     if (reconnect) {
       session->ConnectSlot();
       return;
@@ -585,27 +717,36 @@ struct Client::Impl {
   }
 
   void OnScouted(const event::LocationInfo& info) {
-    std::vector<LocationContents> entries;
-    for (const auto& i : info.items) {
-      auto game = session->PlayerGame(i.receiver);
-      entries.push_back({.location = i.location,
-                         .item = i.item,
-                         .player = i.receiver,
-                         .flags = i.flags,
-                         .own_world = i.receiver == session_slot,
-                         .item_name = session->ItemName(i.item, game).value_or(""),
-                         .player_name = session->PlayerName(i.receiver),
-                         .game = game});
-    }
+    try {
+      std::vector<LocationContents> entries;
+      for (const auto& i : info.items) {
+        auto game = session->PlayerGame(i.receiver);
+        entries.push_back({.location = i.location,
+                           .item = i.item,
+                           .player = i.receiver,
+                           .flags = i.flags,
+                           .own_world = i.receiver == session_slot,
+                           .item_name = session->ItemName(i.item, game).value_or(""),
+                           .player_name = session->PlayerName(i.receiver),
+                           .game = game});
+      }
 
-    LoadLocations(session_seed, session_slot);
-    std::string error;
-    if (!locations.Merge(std::move(entries), error)) LogEvent(Level::kWarning, error);
+      LoadLocations(session_seed, session_slot);
+      std::string error;
+      if (!locations.Merge(std::move(entries), error)) LogEvent(Level::kWarning, error);
+    } catch (...) {
+      ReportOperationError("could not update the Archipelago location cache");
+    }
     if (std::exchange(scout_pending, false)) RequestPackages();
   }
 
   void OnDataPackage(const std::vector<std::string>& games) {
-    FillNames();
+    try {
+      if (before_operation) before_operation(Operation::kPackageNames);
+      FillNames();
+    } catch (...) {
+      ReportOperationError("could not update cached Archipelago names");
+    }
     for (const auto& g : games) packages_requested.erase(g);
     if (names_pending && !scout_pending && packages_requested.empty()) ReleaseConfirms();
   }
@@ -625,9 +766,10 @@ struct Client::Impl {
       return;
     }
 
+    if (!Active() || session->ProgressDispatchFailed(connection_id)) return;
     const auto& probe = packet[kProbe];
     if (!probe.is_number_integer() || probe.get<int64_t>() != static_cast<int64_t>(probed_round) ||
-        probed_round != resend_round || resync_ready || !rollback_reported) {
+        probed_round != resend_round || resend_failed || resync_ready || !rollback_reported) {
       return;  // a stale probe, or nothing to wait for
     }
     resync_ready = true;
@@ -668,6 +810,74 @@ struct Client::Impl {
     }
   }
 
+  [[nodiscard]] bool CanAnswerBind() const {
+    return save == Save::kProposed && session->IsConnected(connection_id);
+  }
+
+  void ConfirmBind() {
+    TryBind();
+    SendEverything();
+  }
+
+  void DeclineBind() {
+    declined.insert({session_seed, session_slot});
+    save = Save::kUnbound;
+  }
+
+  void InstallSave(SaveBinding binding) {
+    if (binding.save_id.empty()) {
+      binding.save_id = SaveBinding::Create().save_id;
+      LogEvent(Level::kWarning, "the save had no save ID; gave it " + binding.save_id);
+    }
+
+    ItemTracker replacement;
+    if (before_operation) before_operation(Operation::kLoadSave);
+    replacement.Load(binding);
+    const auto owner =
+        binding.Bound()
+            ? LogOwner{.seed = binding.seed,
+                       .slot = binding.slot,
+                       .slot_name = binding.slot_name,
+                       .save_id = {}}
+            : LogOwner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = binding.save_id};
+    std::optional<CheckLog> prior_log;
+    if (!log.IsOpen() || !log.Owner().SameOwner(owner)) {
+      prior_log.emplace();
+      OpenLog(*prior_log, owner);
+      log.Swap(*prior_log);
+    }
+
+    try {
+      AttachSave(std::move(replacement), binding);
+    } catch (...) {
+      if (prior_log) log.Swap(*prior_log);
+      throw;
+    }
+  }
+
+  void AttachSave(ItemTracker&& replacement, const SaveBinding& binding) {
+    static_assert(std::is_nothrow_move_assignable_v<ItemTracker>);
+    tracker = std::move(replacement);
+    mismatch_reported = rollback_reported = false;
+    resync_ready = false;
+    save = binding.Bound() ? Save::kBound : Save::kUnbound;
+    if (binding.Bound()) {
+      if (before_operation) before_operation(Operation::kAttachSave);
+      LoadLocations(binding.seed, binding.slot);
+      AttachItemList();
+      GrantLoggedPickups();
+      AnnounceItems();
+    }
+    OnSaveChanged();
+  }
+
+  void DetachSave() noexcept {
+    save = Save::kNone;
+    tracker.ResetSession();
+    tracker.Load(SaveBinding());
+    mismatch_reported = rollback_reported = resync_ready = false;
+  }
+
   // The game loaded or left a save.
   void OnSaveChanged() {
     if (!slot_connected) {
@@ -676,7 +886,6 @@ struct Client::Impl {
     }
 
     bool const reconnect = EvaluateSave();
-    if (SessionMatchesSave()) AttachItemList();
     Recheck();
 
     if (reconnect) {
@@ -689,75 +898,103 @@ struct Client::Impl {
 
 // ---------------------------------------------------------------- game-facing API
 
-Client::Client(Config config) : impl_(std::make_unique<Impl>(std::move(config))) {}
+Client::Client(Config config) : Client(std::move(config), {}) {}
+Client::Client(Config config, std::function<void(Operation)> before_operation)
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(before_operation))) {}
 Client::~Client() = default;
 
 void Client::Connect(std::string server, std::string slot_name, std::string password) {
   std::scoped_lock const lock(impl_->m);
-  impl_->slot_name = slot_name;
-  impl_->declined.clear();
-  impl_->session->Connect(std::move(server), std::move(slot_name), std::move(password));
+  auto& i = *impl_;
+  const auto queue = [&]() -> bool {
+    try {
+      if (i.before_operation) i.before_operation(Operation::kConnect);
+      return i.session->TryConnect(
+          {.server = std::move(server), .slot_name = slot_name, .password = std::move(password)});
+    } catch (...) {
+      return false;
+    }
+  };
+  if (!queue()) {
+    i.ReportOperationError("could not queue Archipelago connection change");
+    return;
+  }
+  i.resync_ready = false;
+  i.slot_name.swap(slot_name);
+  i.declined.clear();
+  if (i.save == Impl::Save::kProposed) i.save = Impl::Save::kUnbound;
 }
 
-void Client::Disconnect() { impl_->session->Disconnect(); }
+void Client::Disconnect() {
+  std::scoped_lock const lock(impl_->m);
+  auto& i = *impl_;
+  if (!i.session->TryDisconnect()) {
+    i.ReportOperationError("could not queue Archipelago connection change");
+    return;
+  }
+  i.resync_ready = false;
+  if (i.save == Impl::Save::kProposed) i.save = Impl::Save::kUnbound;
+}
 
 ConnectionState Client::State() const { return impl_->session->State(); }
 
 void Client::LoadSave(const SaveBinding& b) {
   std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;
-
-  SaveBinding binding = b;
-  if (binding.save_id.empty()) {
-    binding.save_id = SaveBinding::Create().save_id;
-    i.LogEvent(Level::kWarning, "the save had no save ID; gave it " + binding.save_id +
-                                    " (create saves with SaveBinding::create())");
+  i.save = Impl::Save::kNone;
+  try {
+    i.InstallSave(b);
+  } catch (...) {
+    i.DetachSave();
+    i.ReportOperationError("could not complete the Archipelago save load");
   }
-
-  i.tracker.Load(binding);
-  i.mismatch_reported = i.rollback_reported = false;
-
-  if (binding.Bound()) {
-    i.save = Impl::Save::kBound;
-    i.OpenLog(LogOwner{
-        .seed = binding.seed, .slot = binding.slot, .slot_name = binding.slot_name, .save_id = {}});
-    i.LoadLocations(binding.seed, binding.slot);
-    i.AttachItemList();
-    i.GrantLoggedPickups();  // own-world items from logged checks the save doesn't have
-    i.AnnounceItems();
-  } else {
-    i.save = Impl::Save::kUnbound;
-    i.OpenLog(LogOwner{.seed = {}, .slot = -1, .slot_name = {}, .save_id = binding.save_id});
-  }
-
-  i.OnSaveChanged();
 }
 
 void Client::UnloadSave() {
   std::scoped_lock const lock(impl_->m);
-  impl_->save = Impl::Save::kNone;
-  impl_->tracker.Load(SaveBinding());
+  impl_->DetachSave();
 }
 
 SaveBinding Client::Binding() const {
   std::scoped_lock const lock(impl_->m);
-  return impl_->Binding();
+  return impl_->save == Impl::Save::kNone ? SaveBinding() : impl_->Binding();
 }
 
-void Client::ConfirmBind() {
-  std::scoped_lock const lock(impl_->m);
-  auto& i = *impl_;
-  if (i.save != Impl::Save::kProposed || !i.slot_connected) return;
-  i.Bind();
-  i.SendEverything();
+void Client::ConfirmBind() { (void)AnswerCurrentBind(std::nullopt, BindDecision::kConfirm); }
+
+void Client::DeclineBind() { (void)AnswerCurrentBind(std::nullopt, BindDecision::kDecline); }
+
+bool Client::AnswerBind(uint64_t proposal_id, BindDecision decision) noexcept {
+  return AnswerCurrentBind(proposal_id, decision);
 }
 
-void Client::DeclineBind() {
-  std::scoped_lock const lock(impl_->m);
-  auto& i = *impl_;
-  if (i.save != Impl::Save::kProposed || !i.slot_connected) return;
-  i.declined.insert({i.session_seed, i.session_slot});
-  i.save = Impl::Save::kUnbound;
+bool Client::AnswerCurrentBind(std::optional<uint64_t> proposal_id,
+                               BindDecision decision) noexcept {
+  // The bool reports whether the answer reached a current proposal. Log operational errors
+  // separately so the game can still persist a binding if follow-up work failed after commit.
+  bool answered = false;
+  try {
+    std::scoped_lock const lock(impl_->m);
+    auto& i = *impl_;
+    if ((proposal_id && i.proposal_id != *proposal_id) || !i.CanAnswerBind()) return false;
+    answered = true;
+    try {
+      switch (decision) {
+        case BindDecision::kConfirm:
+          i.ConfirmBind();
+          break;
+        case BindDecision::kDecline:
+          i.DeclineBind();
+          break;
+      }
+    } catch (...) {
+      i.ReportOperationError("could not complete the Archipelago binding decision");
+    }
+  } catch (...) {
+    // Acquiring the lock or allocating the diagnostic can also fail.
+    return answered;
+  }
+  return true;
 }
 
 std::vector<Event> Client::Poll() {
@@ -886,8 +1123,9 @@ CheckResult Client::Check(int64_t location, OwnItem own_item) {
 
   if (i.save != Impl::Save::kBound) return CheckResult::kSavedUnbound;
   if (own_item == OwnItem::kDeliver) i.GrantAtPickup(location);
-  if (!i.Active()) return CheckResult::kSavedOffline;
-  i.session->LocationChecks(i.ValidIds({location}));
+  if (!i.Active() || !i.QueueProgress(std::array{location}, std::nullopt)) {
+    return CheckResult::kSavedOffline;
+  }
   return CheckResult::kSending;
 }
 
@@ -897,7 +1135,7 @@ void Client::Goal() {
   if (i.save == Impl::Save::kNone) return;
   i.log.AppendGoal(text::NowUtc(), i.cfg.mod_version);
   i.ForwardLogWarnings();
-  if (i.Active()) i.session->StatusUpdate(kGoal);
+  if (i.Active()) (void)i.QueueProgress({}, kGoal);
 }
 
 bool Client::Collected(int64_t location) const {
@@ -951,8 +1189,7 @@ size_t Client::PendingCheckCount() const {
 
 std::optional<LocationContents> Client::Lookup(int64_t location) const {
   std::scoped_lock const lock(impl_->m);
-  if (!impl_->CacheIsSaves()) return std::nullopt;
-  return impl_->locations.Lookup(location);
+  return impl_->LookupLocation(location);
 }
 
 void Client::HintLocations(std::vector<int64_t> locations) {

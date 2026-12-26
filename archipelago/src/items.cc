@@ -368,8 +368,8 @@ void ItemTracker::ResetSession() {
   catch_up_end_ = 0;
 }
 
-void ItemTracker::UseLiveList(const ItemLedger& ledger) {
-  ledger_ = ledger;
+void ItemTracker::UseLiveList(ItemLedger ledger) noexcept {
+  ledger_ = std::move(ledger);
   verified_generation_ = ~0ULL;  // generations of another ledger may repeat ours
   catch_up_end_ = ledger_.Items().size();
 }

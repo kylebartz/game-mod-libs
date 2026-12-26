@@ -113,8 +113,16 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     the slot logs (see [the check log](#the-check-log-file)), and it receives no items.
 *   On the first successful `Connected` with the save loaded, the library emits
     `event::BindProposed` (seed, slot, name, and how many checks the save has made). The game
-    answers with `ConfirmBind()` or `DeclineBind()`. With `Config::confirm_bind = false` it binds
-    at once without asking.
+    answers with `AnswerBind(proposal_id, decision)`. The answer applies only to that outstanding
+    proposal. It returns false if the connection or proposal changed, the save was replaced, or
+    the proposal was already answered. A current answer that fails reports an operational error
+    through `Log` when possible. If binding could not commit, the proposal and its checks remain
+    available. Requesting `Connect()` or `Disconnect()` retires the previous connection for binding
+    and queued progress immediately. Re-sync readiness also expires with the connection.
+    With `Config::confirm_bind = false` it binds at once without
+    asking. On an operational failure before automatic binding commits, the save stays unbound
+    and can bind on the next connection. If the connection request could not be queued, the
+    current connection and proposal stay active and the failure is logged when possible.
 *   Declined, the save stays unbound and is proposed again on the next `Connect()` (not again in
     the same connection).
 *   Confirmed, the save binds: its own log is merged into the slot's log (one write), the merged
@@ -263,6 +271,11 @@ which fetches it again). Nothing stays empty for good while the server can still
 package. `ItemName()`, `LocationName()`, `PlayerName()` and `PlayerGame()` answer from what
 the session knows.
 
+When a cached item's name is empty, `Lookup()` and `CheckConfirmed` can use a name the session
+already knows. If resolving it fails, they keep the item ID and the empty name. The client
+reports one operational error for that failed lookup through `Log` when possible. An unknown
+name alone is expected while waiting for the data package.
+
 Archipelago has **no item descriptions**: a data package holds item and location names, their
 IDs, name groups and a checksum, nothing else. A mod that wants descriptions has to bring its
 own.
@@ -374,7 +387,8 @@ in a **check log** on disk, one per slot (or per unbound save), outside the save
     offline, not quitting. (Editing the file by hand can; see
     [When the file changes under the game](#when-the-file-changes-under-the-game).)
 3.  On every connection, the library sends the whole log, and the goal if it is logged.
-    `LocationChecks` is idempotent, so there is no separate "unsent" queue.
+    `LocationChecks` is idempotent, so there is no separate "unsent" queue. A queued check or goal
+    for a closed connection is dropped rather than sent to a replacement connection.
 4.  When the server confirms checks (`checked_locations`, or a `RoomUpdate`), the library records
     `confirmed <location>` lines in the log, so a check's state is known offline too: **pending**
     while it is logged but not confirmed. Each newly confirmed check raises
@@ -513,7 +527,12 @@ There are no checksums or signatures. Archipelago trusts clients anyway (anyone 
     `StatusUpdate`, `Say`, `SetTags`, `Bounce`, `Get`, `Set`, `SetNotify`, `Sync`,
     `RequestDataPackage`. They are queued for the I/O thread and never wait. One that meets a
     connection already closing is dropped, like any packet on a dying connection; the next
-    connection resends the check log and the goal.
+    connection resends the check log and the goal. `SendProgress()` takes the ID from
+    `Connected` and sends its checks and goal only on that connection. Plain `LocationChecks`
+    and `StatusUpdate` also apply only to the connection that was current at the call and report
+    queueing errors through `Log` when possible. `SendProgress()` returns false if the send could
+    not be queued. The client reports the failure and retains the progress in its log.
+    Re-sync stays unavailable until a successful resend and its matching server probe.
 *   **Names:** from the data packages it has (cached in `data_package_dir`, or fetched on request).
 
 The client builds on it and keeps the parts that need the correctness rules to itself:
@@ -527,9 +546,10 @@ all), checks, the goal and scouts. It passes on `Connected`, `Disconnected`, `Re
 *   The network runs on the session's I/O thread; the client's bookkeeping for packets runs there
     too, under the client's lock.
 *   Every `Client` and `Session` member function is thread-safe and never waits for the network.
-    Only `LoadSave`, `Check`, `Goal`, `PreviewResync` and `Resync` touch the disk on the caller's
-    thread; `Check()` syncs the log to disk before it returns. The I/O thread writes the caches and
-    confirmations.
+    `LoadSave`, `Check`, `Goal`, `PreviewResync` and `Resync` touch the disk on the caller's
+    thread. Confirmation through `AnswerBind()` or `ConfirmBind()` also opens, merges and renames
+    logs and can read caches on the caller's thread. `Check()` syncs the log to disk before it
+    returns. The I/O thread writes the caches and confirmations.
 
 ### Events
 
@@ -540,7 +560,7 @@ all), checks, the goal and scouts. It passes on `Connected`, `Disconnected`, `Re
 | `Connected` | slot connected (team, slot, seed, slot name, `slot_data` as JSON text, locations) |
 | `Disconnected` | connection lost; the library reconnects by itself |
 | `Refused` | the server refused the slot (wrong name, password, game, version) |
-| `BindProposed` | the unbound save can bind to this slot: confirm or decline |
+| `BindProposed` | the unbound save can bind to this slot: answer its proposal ID |
 | `SaveBound` | the save was bound; store the binding |
 | `BindingProblem` | the save belongs to another seed or slot (both seeds and slots) |
 | `ServerRollback` | the server's item list no longer matches the save; no items until resolved |
@@ -568,14 +588,17 @@ Items are pulled (`PendingItems`, `PendingCount`), so there is no event for them
 *   The integration **MUST** create every new save's binding with `SaveBinding::Create()` and store
     it in that save from the start, unbound.
 *   It **MUST** call `LoadSave()` with the save's binding whenever a save is loaded or started, and
-    `UnloadSave()` when the player leaves it.
+    `UnloadSave()` when the player leaves it. If the library reports that a save could not be
+    attached, `Binding()` has an empty save ID and the previous proposal is retired.
 *   It **MUST** write `client.Binding()` (N, the held list, the pickups list and the fingerprint)
     **in the same save write as the effects of the items it reported**. The two have to roll back
     together; this is what makes Received(k) exact.
 *   It **SHOULD** store the binding inside the game's own save file. A separate file can get out of
     step with the save on a crash; an integration that has to use one **MUST** document that risk.
-*   It **MUST** answer `BindProposed` with `ConfirmBind()` or `DeclineBind()` (for example from a
+*   It **MUST** answer `BindProposed` with `AnswerBind(proposal_id, decision)` (for example from a
     prompt: "Bind this save to Player in this multiworld?"), unless it sets `confirm_bind = false`.
+    The older `ConfirmBind()` and `DeclineBind()` answer the current proposal without checking
+    its identity and remain available for existing integrations.
 *   It **MUST** show `BindingProblem` events to the player, in its own words. It **MUST NOT** try
     to work around a refused save (for example by rebinding it silently).
 *   It **MUST NOT** edit the binding's fields itself, other than storing and restoring it.

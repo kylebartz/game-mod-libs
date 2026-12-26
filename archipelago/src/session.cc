@@ -281,6 +281,10 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
   std::deque<std::function<void()>> commands;
   std::vector<SessionEvent> queue;
   ConnectionState state = ConnectionState::kDisconnected;
+  uint64_t connection_id = 0;  // advanced by the I/O thread on each successful slot handshake
+  std::optional<uint64_t> dispatch_failure;
+  uint64_t requested_connection = 0;  // advanced synchronously by Connect() and Disconnect()
+  uint64_t active_request = 0;        // request currently processed by the I/O thread
   struct Names {
     std::unordered_map<int64_t, std::string> items, locations;
   };
@@ -384,6 +388,16 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     cv.notify_all();
   }
 
+  void PostConnection(std::function<void(uint64_t)> f) {
+    {
+      std::scoped_lock const lock(m);
+      const auto request = requested_connection + 1;
+      commands.emplace_back([f = std::move(f), request] { f(request); });
+      requested_connection = request;
+    }
+    cv.notify_all();
+  }
+
   // Hands the frame's events to the hook, and queues what it keeps.
   void Flush() {
     if (!package_games.empty()) {
@@ -446,11 +460,15 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     state = s;
   }
 
-  void MakeConnection() {
+  void MakeConnection(uint64_t request) {
+    {
+      std::scoped_lock const lock(m);
+      active_request = request;
+      state = ConnectionState::kDisconnected;
+    }
     ap = nullptr;
     if (slot_connected) frame.emplace_back(event::Disconnected{});
     slot_connected = false;
-    SetState(ConnectionState::kDisconnected);
     if (!want_connection || server.empty()) return;
 
     try {
@@ -555,6 +573,7 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     {
       std::scoped_lock const lock(m);
       state = ConnectionState::kConnected;
+      ++connection_id;
       players.clear();
       int last = 0;
       for (const auto& p : ap->get_players()) {
@@ -583,7 +602,8 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
                                         .slot_name = ap->get_slot(),
                                         .slot_data = slot_data.dump(),
                                         .checked_locations = {checked.begin(), checked.end()},
-                                        .missing_locations = {missing.begin(), missing.end()}});
+                                        .missing_locations = {missing.begin(), missing.end()},
+                                        .connection_id = connection_id});
   }
 
   // PrintJSON is read here rather than through apclientpp's PrintJSONArgs, which reads
@@ -627,6 +647,30 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     frame.emplace_back(std::move(e));
   }
 
+  [[nodiscard]] bool IsConnected(uint64_t expected) const {
+    std::scoped_lock const lock(m);
+    return state == ConnectionState::kConnected && connection_id == expected &&
+           active_request == requested_connection;
+  }
+
+  [[nodiscard]] bool ProgressDispatchFailed(uint64_t expected) const {
+    std::scoped_lock const lock(m);
+    return dispatch_failure == expected;
+  }
+
+  void SetProgressFailure(std::optional<uint64_t> failed) {
+    std::scoped_lock const lock(m);
+    dispatch_failure = failed;
+  }
+
+  [[nodiscard]] std::optional<uint64_t> CurrentConnection() const {
+    std::scoped_lock const lock(m);
+    if (state != ConnectionState::kConnected || active_request != requested_connection) {
+      return std::nullopt;
+    }
+    return connection_id;
+  }
+
   // Runs `f` with the connection if the slot is connected.
   void WhenConnected(std::function<void(APClient&)> f) {
     Post([this, f = std::move(f)] {
@@ -641,21 +685,69 @@ Session::Session(SessionConfig config, Hooks hooks)
 Session::~Session() = default;
 
 void Session::Connect(std::string server, std::string slot_name, std::string password) {
-  impl_->Post([impl = impl_.get(), server = std::move(server), slot_name = std::move(slot_name),
-               password = std::move(password)] {
-    impl->server = server;
-    impl->slot_name = slot_name;
-    impl->password = password;
-    impl->want_connection = true;
-    impl->MakeConnection();
-  });
+  if (!TryConnect({.server = std::move(server),
+                   .slot_name = std::move(slot_name),
+                   .password = std::move(password)})) {
+    ReportPostFailure("could not queue Archipelago connection change");
+  }
 }
 
 void Session::Disconnect() {
-  impl_->Post([impl = impl_.get()] {
-    impl->want_connection = false;
-    impl->MakeConnection();
-  });
+  if (!TryDisconnect()) ReportPostFailure("could not queue Archipelago connection change");
+}
+
+bool Session::TryConnect(ConnectRequest connection) noexcept {
+  try {
+    impl_->PostConnection(
+        [impl = impl_.get(), connection = std::move(connection)](uint64_t request) mutable {
+          impl->server = std::move(connection.server);
+          impl->slot_name = std::move(connection.slot_name);
+          impl->password = std::move(connection.password);
+          impl->want_connection = true;
+          impl->MakeConnection(request);
+        });
+  } catch (...) {
+    return false;
+  }
+  return true;
+}
+
+bool Session::TryDisconnect() noexcept {
+  try {
+    impl_->PostConnection([impl = impl_.get()](uint64_t request) {
+      impl->want_connection = false;
+      impl->MakeConnection(request);
+    });
+  } catch (...) {
+    return false;
+  }
+  return true;
+}
+
+void Session::ReportPostFailure(const char* message) noexcept {
+  try {
+    std::scoped_lock const lock(impl_->m);
+    impl_->queue.emplace_back(event::Log{.level = Level::kError, .text = message});
+  } catch (...) {
+    return;  // There may also be no storage available for a diagnostic.
+  }
+}
+
+bool Session::QueueProbe(uint64_t connection, std::string_view marker, uint64_t round) noexcept {
+  try {
+    if (impl_->hooks.before_probe) impl_->hooks.before_probe();
+    impl_->Post([impl = impl_.get(), connection, keys = std::list<std::string>{std::string(marker)},
+                 extras = json{{marker, round}}] {
+      if (!impl->IsConnected(connection) || impl->ProgressDispatchFailed(connection) || !impl->ap) {
+        return;
+      }
+      impl->ap->Sync();
+      impl->ap->Get(keys, extras);
+    });
+  } catch (...) {
+    return false;
+  }
+  return true;
 }
 
 void Session::ConnectSlot() {
@@ -667,6 +759,49 @@ ConnectionState Session::State() const {
   return impl_->state;
 }
 
+bool Session::IsConnected(uint64_t connection_id) const {
+  return impl_->IsConnected(connection_id);
+}
+
+bool Session::SendProgress(uint64_t connection_id, const std::vector<int64_t>& locations,
+                           std::optional<int> status) noexcept {
+  return QueueProgress(connection_id, locations, status, false);
+}
+
+bool Session::ProgressDispatchFailed(uint64_t connection) const {
+  return impl_->ProgressDispatchFailed(connection);
+}
+
+bool Session::QueueProgress(uint64_t connection, const std::vector<int64_t>& locations,
+                            std::optional<int> status, bool is_resend) noexcept {
+  if (locations.empty() && !status && !is_resend) return true;
+  try {
+    if ((status || !locations.empty()) && impl_->hooks.before_progress) {
+      impl_->hooks.before_progress();
+    }
+    impl_->Post([impl = impl_.get(), connection, locations = ToList(locations), status, is_resend] {
+      if (!impl->IsConnected(connection) || !impl->ap ||
+          impl->ap->get_state() != APClient::State::SLOT_CONNECTED) {
+        return;
+      }
+      try {
+        if ((status || !locations.empty()) && impl->hooks.before_dispatch_progress) {
+          impl->hooks.before_dispatch_progress();
+        }
+        if (!locations.empty()) impl->ap->LocationChecks(locations);
+        if (status) impl->ap->StatusUpdate(static_cast<APClient::ClientStatus>(*status));
+        if (is_resend) impl->SetProgressFailure(std::nullopt);
+      } catch (...) {
+        impl->SetProgressFailure(connection);
+        impl->Log(Level::kError, "could not send Archipelago progress");
+      }
+    });
+  } catch (...) {
+    return false;
+  }
+  return true;
+}
+
 std::vector<SessionEvent> Session::Poll() {
   std::scoped_lock const lock(impl_->m);
   return std::exchange(impl_->queue, {});
@@ -674,7 +809,10 @@ std::vector<SessionEvent> Session::Poll() {
 
 void Session::LocationChecks(const std::vector<int64_t>& locations) {
   if (locations.empty()) return;
-  impl_->WhenConnected([l = ToList(locations)](APClient& ap) { ap.LocationChecks(l); });
+  if (const auto id = impl_->CurrentConnection();
+      id && !SendProgress(*id, locations, std::nullopt)) {
+    ReportPostFailure("could not queue Archipelago location checks");
+  }
 }
 
 void Session::LocationScouts(const std::vector<int64_t>& locations, int create_as_hint) {
@@ -685,8 +823,9 @@ void Session::LocationScouts(const std::vector<int64_t>& locations, int create_a
 }
 
 void Session::StatusUpdate(int status) {
-  impl_->WhenConnected(
-      [status](APClient& ap) { ap.StatusUpdate(static_cast<APClient::ClientStatus>(status)); });
+  if (const auto id = impl_->CurrentConnection(); id && !SendProgress(*id, {}, status)) {
+    ReportPostFailure("could not queue Archipelago status");
+  }
 }
 
 void Session::Say(std::string text) {

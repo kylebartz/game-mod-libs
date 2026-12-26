@@ -47,8 +47,9 @@ client.Connect("archipelago.gg:38281", "Player");
 
 // every frame, on the game thread:
 for (auto& event : client.Poll()) {
-  // show it in the game's own words; answer event::BindProposed with client.ConfirmBind() or
-  // client.DeclineBind(); render event::PrintJSON parts as the game likes
+  // Show events in the game's own words. Keep the proposal ID while asking the player.
+  // Answer with client.AnswerBind(proposal_id, ap::BindDecision::kConfirm) or kDecline.
+  // A false result means the proposal expired. Discard that answer.
 }
 if (game_can_take_items) {
   auto batch = client.PendingItems(64);   // a budget per frame

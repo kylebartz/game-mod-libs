@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -186,6 +187,28 @@ ParsedLog CheckLog::Parse(std::string_view input) {
     if (!duplicate) out.entries.push_back(std::move(*entry));
   }
   return out;
+}
+
+void CheckLog::Swap(CheckLog& other) noexcept {
+  auto swap_member = [&]<typename T>(T CheckLog::* member) noexcept {
+    static_assert(std::is_nothrow_swappable_v<T>);
+    using std::swap;
+    swap(this->*member, other.*member);
+  };
+  swap_member(&CheckLog::path_);
+  swap_member(&CheckLog::owner_);
+  swap_member(&CheckLog::open_);
+  swap_member(&CheckLog::writable_);
+  swap_member(&CheckLog::ends_with_newline_);
+  swap_member(&CheckLog::error_);
+  swap_member(&CheckLog::entries_);
+  swap_member(&CheckLog::unwritten_);
+  swap_member(&CheckLog::checks_);
+  swap_member(&CheckLog::confirmed_);
+  swap_member(&CheckLog::goal_);
+  swap_member(&CheckLog::warnings_);
+  swap_member(&CheckLog::size_);
+  swap_member(&CheckLog::mtime_);
 }
 
 CheckLog::OpenResult CheckLog::Open(const fs::path& path, const LogOwner& owner) {

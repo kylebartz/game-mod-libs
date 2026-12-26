@@ -79,6 +79,8 @@ class CheckLog {
     kFailed,      // couldn't create or read the file (see Error())
   };
 
+  void Swap(CheckLog& other) noexcept;
+
   // Opens the log at `path` for `owner`, creating it (and its folder) if missing. A file naming
   // another owner is Unreadable.
   OpenResult Open(const std::filesystem::path& path, const LogOwner& owner);

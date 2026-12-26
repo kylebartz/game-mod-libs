@@ -21,9 +21,12 @@
 #include <functional>
 #include <ios>
 #include <map>
+#include <optional>
 #include <random>
 #include <ranges>
+#include <semaphore>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -37,6 +40,7 @@
 #include "gml/archipelago/client.h"
 #include "gml/archipelago/item_list_cache.h"
 #include "gml/archipelago/items.h"
+#include "gml/archipelago/location_cache.h"
 #include "gml/archipelago/session.h"
 
 #ifdef _WIN32
@@ -48,6 +52,29 @@
 #include <sys/resource.h>
 #endif
 
+namespace gml::archipelago {
+
+struct ClientTestAccess {
+  using Operation = Client::Operation;
+  static Client WithFaults(Config config, std::function<void(Operation)> before_operation) {
+    return {std::move(config), std::move(before_operation)};
+  }
+};
+
+struct SessionTestAccess {
+  static Session WithHooks(SessionConfig config, std::function<bool(SessionEvent&)> event,
+                           std::function<void()> before_progress = {}) {
+    return Session(std::move(config), Session::Hooks{.event = std::move(event),
+                                                     .slot = {},
+                                                     .tick = {},
+                                                     .before_progress = std::move(before_progress),
+                                                     .before_probe = {},
+                                                     .before_dispatch_progress = {}});
+  }
+};
+
+}  // namespace gml::archipelago
+
 namespace {
 
 namespace ap = gml::archipelago;
@@ -55,6 +82,9 @@ namespace fs = std::filesystem;
 using fake::json;
 
 constexpr int kSelf = 1, kOther = 2;
+
+// std-exception: style -- A dependency fault must throw to exercise production catch paths.
+void InjectFailure() { throw std::runtime_error("injected Archipelago fault"); }
 
 struct TempDir {
   fs::path path;
@@ -112,6 +142,8 @@ struct Game {
 
   explicit Game(const fs::path& dir) : client(MakeConfig(dir)) {}
   explicit Game(const ap::Config& c) : client(c) {}
+  Game(ap::Config config, std::function<void(ap::ClientTestAccess::Operation)> faults)
+      : client(ap::ClientTestAccess::WithFaults(std::move(config), std::move(faults))) {}
   static ap::Config MakeConfig(const fs::path& dir) {
     ap::Config c;
     c.game = "Test Game";
@@ -178,6 +210,11 @@ struct Game {
       if (auto* e = std::get_if<E>(&event)) return e;
     }
     return nullptr;
+  }
+  [[nodiscard]] ap::event::BindProposed LastProposal() const {
+    const auto* proposal = Last<ap::event::BindProposed>();
+    REQUIRE(proposal != nullptr);
+    return proposal != nullptr ? *proposal : ap::event::BindProposed{};
   }
   [[nodiscard]] bool IsConnected() const {
     return client.State() == ap::ConnectionState::kConnected;
@@ -283,6 +320,444 @@ TEST_CASE("fake_bind_confirm_merges_unbound_checks") {
   CHECK(g.NoDuplicates());
 }
 
+TEST_CASE("fake_proposal_failure_does_not_reuse_the_previous_id") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  std::atomic_bool fail_proposal{false};
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kPropose && fail_proposal.load()) InjectFailure();
+  });
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto old_id = g.LastProposal().proposal_id;
+
+  fail_proposal = true;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  CHECK_FALSE(g.client.AnswerBind(old_id, ap::BindDecision::kConfirm));
+  CHECK_FALSE(g.client.Binding().Bound());
+  CHECK(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+
+  fail_proposal = false;
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  REQUIRE(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+  g.client.Say("after the binding replay");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+}
+
+TEST_CASE("fake_failed_replacement_load_retires_the_previous_proposal") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  bool fail_load = false;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kLoadSave && fail_load) InjectFailure();
+  });
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  CHECK(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto old_id = g.LastProposal().proposal_id;
+
+  auto replacement = ap::SaveBinding::Create();
+  replacement.applied_count = 1;
+  replacement.held.push_back({.index = 0, .kind = ap::HoldKind::kTemporary, .reason = "fixture"});
+  fail_load = true;
+  g.client.LoadSave(replacement);
+  CHECK_FALSE(g.client.AnswerBind(old_id, ap::BindDecision::kConfirm));
+  CHECK(g.client.Binding().save_id.empty());
+  CHECK(g.client.Check(1002) == ap::CheckResult::kNoSave);
+
+  fail_load = false;
+  g.client.LoadSave(replacement);
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  CHECK_EQ(g.client.Binding().save_id, replacement.save_id);
+}
+
+TEST_CASE("fake_failed_bound_attachment_does_not_leave_a_character_loaded") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server server(RoomWith(2));
+  auto bound = BoundSave(server, dir.path);
+  bound.held.push_back({.index = 0, .kind = ap::HoldKind::kTemporary, .reason = "fixture"});
+  std::optional<Operation> phase;
+  SUBCASE("replacement preparation") { phase = Operation::kLoadSave; }
+  SUBCASE("bound save attachment") { phase = Operation::kAttachSave; }
+  REQUIRE(phase);
+  std::atomic_bool fail{false};
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == *phase && fail.load()) InjectFailure();
+  });
+  g.apply = false;
+  g.client.LoadSave(bound);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+  REQUIRE(g.client.Received(1));
+  REQUIRE(g.client.HeldItems().size() == 1);
+
+  server.WithRoom([](fake::Room& room) { room.items.resize(1); });
+  server.Send(json::array({server.WithRoom([&](fake::Room&) { return server.ReceivedItems(0); })}));
+  REQUIRE(g.RunUntil([&] { return g.client.InServerRollback(); }));
+
+  fail = true;
+  g.client.LoadSave(bound);
+  CHECK_FALSE(g.client.Received(1));
+  CHECK(g.client.HeldItems().empty());
+  CHECK_FALSE(g.client.InServerRollback());
+  CHECK(g.client.Binding().save_id.empty());
+  CHECK(g.client.Check(1001) == ap::CheckResult::kNoSave);
+}
+
+TEST_CASE("fake_failed_attachment_retains_the_previous_unwritten_check") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  const auto path = dir.path / "checks";
+  const auto backup = dir.path / "saved";
+  std::atomic_bool fail_attachment{false};
+  Game g(Game::MakeConfig(path), [&](Operation op) {
+    if (op == Operation::kAttachSave && fail_attachment.load()) InjectFailure();
+  });
+
+  const auto first = ap::SaveBinding::Create();
+  g.client.LoadSave(first);
+  fs::rename(path, backup);
+  {
+    std::ofstream const obstacle(path);
+  }
+  REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+
+  auto second = ap::SaveBinding::Create();
+  second.seed = "some room";
+  second.slot = 1;
+  second.slot_name = "Player";
+  fail_attachment = true;
+  g.client.LoadSave(second);
+  CHECK(g.client.Binding().save_id.empty());
+
+  REQUIRE(fs::remove(path));
+  fs::rename(backup, path);
+  const auto unbound = path / ap::CheckLog::UnboundFileName(first.save_id);
+  REQUIRE(fake::WaitUntil([&] {
+    std::ifstream const input(unbound);
+    std::stringstream bytes;
+    bytes << input.rdbuf();
+    return !ap::CheckLog::Parse(bytes.str()).entries.empty();
+  }));
+  fail_attachment = false;
+  g.client.LoadSave(first);
+  CHECK(g.client.Collected(1001));
+}
+
+TEST_CASE("fake_connection_recovers_from_location_cache_failure") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  auto config = Game::MakeConfig(dir.path);
+  config.confirm_bind = false;
+  std::atomic_bool fail_cache{true};
+  Game g(std::move(config), [&](Operation op) {
+    if (op == Operation::kLoadLocations && fail_cache.exchange(false)) InjectFailure();
+  });
+
+  g.client.LoadSave(ap::SaveBinding::Create());
+  CHECK(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+
+  g.client.Connect(server.Url(), "Player");
+
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::SaveBound>() == 1; }));
+  CHECK(fake::WaitUntil([&] { return ChecksSent(server, 1001) >= 1; }));
+  CHECK(g.RunUntil([&] { return g.client.Lookup(1001).has_value(); }));
+  CHECK(std::ranges::any_of(g.events, [](const ap::Event& event) {
+    const auto* log = std::get_if<ap::event::Log>(&event);
+    return log && log->level == ap::event::Log::Level::kError;
+  }));
+}
+
+TEST_CASE("fake_failed_cache_lookup_does_not_request_another_rooms_package") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  auto old_save = ap::SaveBinding::Create();
+  old_save.seed = "a previous room";
+  old_save.slot = 7;
+  old_save.slot_name = "Old slot";
+  ap::LocationCache old_cache;
+  (void)old_cache.Load(dir.path / ap::LocationCache::FileName(old_save.seed, old_save.slot),
+                       old_save.seed, old_save.slot);
+  ap::LocationContents entry;
+  entry.location = 1001;
+  entry.game = "Unrelated Game";
+  std::string error;
+  REQUIRE(old_cache.Store({entry}, error));
+
+  std::atomic_bool fail_cache{false};
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kLoadLocations && fail_cache.load()) InjectFailure();
+  });
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(old_save);
+  REQUIRE(g.client.Lookup(1001));
+  g.client.LoadSave(ap::SaveBinding::Create());
+
+  fail_cache = true;
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] {
+    return std::ranges::count_if(g.events, [](const ap::Event& event) {
+             const auto* log = std::get_if<ap::event::Log>(&event);
+             return log && log->level == ap::event::Log::Level::kError;
+           }) >= 2;
+  }));
+  g.client.Say("after the new room scout");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+
+  const auto requests = server.Commands("GetDataPackage");
+  CHECK_FALSE(std::ranges::any_of(requests, [](const json& command) {
+    const auto games = command.value("games", std::vector<std::string>{});
+    return std::ranges::find(games, "Unrelated Game") != games.end();
+  }));
+}
+
+TEST_CASE("fake_package_name_failure_releases_deferred_confirmations") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  bool scouted = false;
+  std::vector<json> pending;
+  fake::Server server(RoomWith(0));
+  const auto save = BoundSave(server, dir.path);
+  auto config = Game::MakeConfig(dir.path);
+  config.cache_dir = dir.path / "fresh-cache";
+  bool fail_fallback = false;
+  SUBCASE("known fallback name") {}
+  SUBCASE("fallback fails too") { fail_fallback = true; }
+  std::atomic_size_t package_faults{0};
+  Game g(std::move(config), [&](Operation op) {
+    if (op == Operation::kPackageNames) {
+      ++package_faults;
+      InjectFailure();
+    }
+    if (op == Operation::kFallbackName && fail_fallback) InjectFailure();
+  });
+  server.SetHook([&](fake::Conn& connection, const json& command) {
+    const auto kind = command.value("cmd", "");
+    if (!scouted && kind == "GetDataPackage") {
+      pending.push_back(command);
+      return true;
+    }
+    if (!scouted && kind == "LocationScouts") {
+      scouted = true;
+      server.Answer(connection, command);
+      for (const auto& package : pending) server.Answer(connection, package);
+      return true;
+    }
+    return false;
+  });
+
+  g.client.LoadSave(save);
+  REQUIRE(g.client.Check(1002) == ap::CheckResult::kSavedOffline);
+
+  g.client.Connect(server.Url(), "Player");
+
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::CheckConfirmed>() == 1; }));
+  CHECK(std::ranges::any_of(g.events, [](const ap::Event& event) {
+    const auto* log = std::get_if<ap::event::Log>(&event);
+    return log && log->level == ap::event::Log::Level::kError;
+  }));
+  const auto* confirmation = g.Last<ap::event::CheckConfirmed>();
+  REQUIRE(confirmation);
+  REQUIRE(confirmation->contents);
+  const char* expected_name = fail_fallback ? "" : "Item 501";
+  CHECK_EQ(confirmation->contents->item_name, expected_name);
+  CHECK_EQ(confirmation->contents->item, 501);
+
+  auto errors = [&] {
+    return std::ranges::count_if(g.events, [](const ap::Event& event) {
+      const auto* log = std::get_if<ap::event::Log>(&event);
+      return log && log->level == ap::event::Log::Level::kError;
+    });
+  };
+  const auto prior_errors = errors();
+  REQUIRE_GT(package_faults.load(), 0U);
+  CHECK_EQ(prior_errors, package_faults.load() + (fail_fallback ? 1U : 0U));
+
+  const auto contents = g.client.Lookup(1002);
+  g.Frame();
+
+  REQUIRE(contents);
+  CHECK_EQ(contents->item_name, expected_name);
+  CHECK_EQ(contents->item, 501);
+  CHECK_EQ(errors() - prior_errors, fail_fallback ? 1 : 0);
+}
+
+TEST_CASE("fake_failed_location_cache_load_keeps_its_identity") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  auto room_save = [](const std::string& seed, int slot) {
+    auto save = ap::SaveBinding::Create();
+    save.seed = seed;
+    save.slot = slot;
+    save.slot_name = "Player";
+    return save;
+  };
+  const auto first = room_save("first room", 1);
+  const auto second = room_save("second room", 2);
+  auto store_location = [&](const ap::SaveBinding& save, int64_t item) {
+    ap::LocationCache cache;
+    (void)cache.Load(dir.path / ap::LocationCache::FileName(save.seed, save.slot), save.seed,
+                     save.slot);
+    ap::LocationContents entry;
+    entry.location = 1001;
+    entry.item = item;
+    entry.item_name = "Fixture item";
+    std::string error;
+    REQUIRE(cache.Store({entry}, error));
+  };
+  store_location(first, 101);
+  store_location(second, 202);
+
+  std::atomic_bool fail_locations{false};
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kLoadLocations && fail_locations.load()) InjectFailure();
+  });
+  g.client.LoadSave(first);
+  REQUIRE(g.client.Lookup(1001));
+  CHECK_EQ(g.client.Lookup(1001)->item, 101);
+
+  fail_locations = true;
+  g.client.LoadSave(second);
+  CHECK(g.client.Binding().save_id.empty());
+  fail_locations = false;
+  g.client.LoadSave(second);
+  REQUIRE(g.client.Lookup(1001));
+  CHECK_EQ(g.client.Lookup(1001)->item, 202);
+}
+
+TEST_CASE("fake_binding_failure_preserves_the_proposal_and_offline_checks") {
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  using Operation = ap::ClientTestAccess::Operation;
+  bool fail_binding = true;
+  bool fail_connect = false;
+  auto client = ap::ClientTestAccess::WithFaults(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kConnect && fail_connect) InjectFailure();
+    if (op == Operation::kBind && std::exchange(fail_binding, false)) {
+      InjectFailure();
+    }
+  });
+  const auto save = ap::SaveBinding::Create();
+  client.LoadSave(save);
+  REQUIRE(client.Check(1001) == ap::CheckResult::kSavedUnbound);
+
+  client.Connect(server.Url(), "Player");
+  std::optional<uint64_t> proposal;
+  REQUIRE(fake::WaitUntil([&] {
+    for (const auto& event : client.Poll()) {
+      if (const auto* bind = std::get_if<ap::event::BindProposed>(&event)) {
+        proposal = bind->proposal_id;
+      }
+    }
+    return proposal.has_value();
+  }));
+
+  fail_connect = true;
+  client.Connect(server.Url(), "Player");
+  CHECK_EQ(server.Count("Connect"), 1);
+  const auto connection_events = client.Poll();
+  CHECK(std::ranges::any_of(connection_events, [](const ap::Event& event) {
+    const auto* log = std::get_if<ap::event::Log>(&event);
+    return log && log->level == ap::event::Log::Level::kError;
+  }));
+
+  REQUIRE(client.AnswerBind(*proposal, ap::BindDecision::kConfirm));
+  CHECK_FALSE(client.Binding().Bound());
+  CHECK(client.Collected(1001));
+  CHECK(fs::exists(dir.path / ap::CheckLog::UnboundFileName(save.save_id)));
+  const auto events = client.Poll();
+  CHECK_EQ(CountOf<ap::event::SaveBound>(events), 0U);
+  CHECK(std::ranges::any_of(events, [](const ap::Event& event) {
+    const auto* log = std::get_if<ap::event::Log>(&event);
+    return log && log->level == ap::event::Log::Level::kError;
+  }));
+
+  REQUIRE(client.AnswerBind(*proposal, ap::BindDecision::kConfirm));
+  CHECK(client.Binding().Bound());
+  client.Say("after the binding replay");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+}
+
+TEST_CASE("fake_binding_retains_live_items_after_followup_failure") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server server(RoomWith(1));
+  auto config = Game::MakeConfig(dir.path);
+  bool automatic = false;
+  SUBCASE("explicit answer") {}
+  SUBCASE("automatic binding after the connection") { automatic = true; }
+  config.confirm_bind = !automatic;
+
+  Game g(std::move(config), [](Operation op) {
+    if (op == Operation::kAfterBind) InjectFailure();
+  });
+  g.bind = Game::Bind::kIgnore;
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+  g.client.LoadSave(ap::SaveBinding::Create());
+  if (!automatic) {
+    REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+    REQUIRE(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+  }
+  REQUIRE(g.RunUntil([&] { return g.applied.size() == 1; }));
+
+  server.Give({FromOther(2002, 101)});
+  REQUIRE(g.RunUntil([&] { return g.applied.size() == 2; }));
+  CHECK(g.NoDuplicates());
+}
+
+TEST_CASE("fake_automatic_binding_recovers_from_a_precommit_failure") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(1));
+  auto config = Game::MakeConfig(dir.path);
+  config.confirm_bind = false;
+  bool fail_bind = true;
+  Game g(std::move(config), [&](Operation op) {
+    if (op == Operation::kBind && std::exchange(fail_bind, false)) {
+      InjectFailure();
+    }
+    if (op == Operation::kAfterBind) InjectFailure();
+  });
+
+  SUBCASE("save before connection") {
+    g.client.LoadSave(ap::SaveBinding::Create());
+    g.client.Connect(server.Url(), "Player");
+  }
+  SUBCASE("connection before save") {
+    g.client.Connect(server.Url(), "Player");
+    REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+    g.client.LoadSave(ap::SaveBinding::Create());
+  }
+  REQUIRE(g.RunUntil([&] {
+    return std::ranges::any_of(g.events, [](const ap::Event& event) {
+      const auto* log = std::get_if<ap::event::Log>(&event);
+      return log && log->level == ap::event::Log::Level::kError;
+    });
+  }));
+  CHECK_FALSE(g.client.Binding().Bound());
+  CHECK(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(
+      g.RunUntil([&] { return g.Count<ap::event::SaveBound>() == 1 && g.applied.size() == 1; }));
+  g.client.Say("after the binding replay");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(server, 1001), 1U);
+}
+
 TEST_CASE("fake_bind_declined_stays_unbound_until_next_connect") {
   TempDir const dir;
   fake::Server server(RoomWith(3));
@@ -311,6 +786,250 @@ TEST_CASE("fake_bind_declined_stays_unbound_until_next_connect") {
   CHECK(g.Count<ap::event::BindProposed>() == 2);
   CHECK(fake::WaitUntil([&] { return ChecksSent(server, 1001) >= 1; }));
   CHECK(g.NoDuplicates());
+}
+
+TEST_CASE("fake_binding_answer_cannot_cross_room_changes") {
+  TempDir const dir;
+  fake::Server const first(RoomWith(0));
+  auto second_room = RoomWith(0);
+  second_room.seed = "another-room";
+  fake::Server second(std::move(second_room));
+
+  Game g(dir.path);
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  CHECK(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+  g.client.Connect(first.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto old_id = g.LastProposal().proposal_id;
+
+  g.client.Connect(second.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  const auto& current = g.LastProposal();
+  CHECK_EQ(current.seed, "another-room");
+  CHECK_FALSE(g.client.AnswerBind(old_id, ap::BindDecision::kConfirm));
+  CHECK_FALSE(g.client.AnswerBind(old_id, ap::BindDecision::kDecline));
+  CHECK_FALSE(g.client.Binding().Bound());
+  CHECK_EQ(second.Count("LocationChecks"), 0);
+
+  REQUIRE(g.client.AnswerBind(current.proposal_id, ap::BindDecision::kConfirm));
+  CHECK_EQ(g.client.Binding().seed, "another-room");
+  CHECK_FALSE(g.client.AnswerBind(current.proposal_id, ap::BindDecision::kConfirm));
+  g.client.Say("after binding answers");
+  REQUIRE(fake::WaitUntil([&] { return second.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(second, 1001), 1);
+  CHECK_EQ(first.Count("LocationChecks"), 0);
+}
+
+TEST_CASE("fake_binding_answer_expires_on_save_change_answer_or_disconnect") {
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  Game g(dir.path);
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto before_load = g.LastProposal().proposal_id;
+
+  const auto next_save = ap::SaveBinding::Create();
+  g.client.LoadSave(next_save);
+  CHECK(g.client.Check(1001) == ap::CheckResult::kSavedUnbound);
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  const auto before_decline = g.LastProposal().proposal_id;
+  CHECK_FALSE(g.client.AnswerBind(before_load, ap::BindDecision::kConfirm));
+  REQUIRE(g.client.AnswerBind(before_decline, ap::BindDecision::kDecline));
+  CHECK_FALSE(g.client.AnswerBind(before_decline, ap::BindDecision::kConfirm));
+  CHECK_FALSE(g.client.Binding().Bound());
+
+  server.Drop();
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 2; }));
+  CHECK_EQ(g.Count<ap::event::BindProposed>(), 2);
+
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 3; }));
+  const auto before_disconnect = g.LastProposal().proposal_id;
+  g.client.Disconnect();
+  CHECK_FALSE(g.client.AnswerBind(before_disconnect, ap::BindDecision::kConfirm));
+  CHECK(g.RunUntil([&] { return g.client.State() == ap::ConnectionState::kDisconnected; }));
+  CHECK_FALSE(g.client.AnswerBind(before_disconnect, ap::BindDecision::kDecline));
+  CHECK_FALSE(g.client.Binding().Bound());
+  CHECK(g.client.Collected(1001));
+  CHECK(fs::exists(dir.path / ap::CheckLog::UnboundFileName(next_save.save_id)));
+  CHECK_EQ(server.Count("LocationChecks"), 0);
+}
+
+TEST_CASE("fake_explicit_connect_retires_the_old_proposal_immediately") {
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  Game g(dir.path);
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto old_id = g.LastProposal().proposal_id;
+
+  g.client.Connect(server.Url(), "Player");
+  CHECK_FALSE(g.client.AnswerBind(old_id, ap::BindDecision::kDecline));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  const auto current = g.LastProposal();
+  CHECK(current.proposal_id != old_id);
+  CHECK(g.client.AnswerBind(current.proposal_id, ap::BindDecision::kConfirm));
+}
+
+TEST_CASE("fake_save_loaded_during_connect_cannot_bind_the_retiring_room") {
+  TempDir const dir;
+  auto old_room = RoomWith(1);
+  old_room.checked.insert(1001);
+  fake::Server const first(std::move(old_room));
+  auto next_room = RoomWith(1);
+  next_room.seed = "next-room";
+  next_room.checked.insert(1002);
+  next_room.items.front().item = 200;
+  fake::Server const second(std::move(next_room));
+  Game g(dir.path);
+  g.bind = Game::Bind::kIgnore;
+  g.apply = false;
+  g.client.Connect(first.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+
+  g.client.Connect(second.Url(), "Player");
+  g.client.LoadSave(ap::SaveBinding::Create());
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 2; }));
+  REQUIRE_EQ(g.Count<ap::event::BindProposed>(), 1);
+  const auto proposal = g.LastProposal();
+  CHECK_EQ(proposal.seed, "next-room");
+  REQUIRE(g.client.AnswerBind(proposal.proposal_id, ap::BindDecision::kConfirm));
+  REQUIRE(g.RunUntil([&] { return g.client.ReceivedItems().size() == 1; }));
+  CHECK_EQ(g.client.ReceivedItems().front().item, 200);
+  CHECK(g.client.Collected(1002));
+  CHECK_FALSE(g.client.Collected(1001));
+
+  g.client.Disconnect();
+  g.client.LoadSave(ap::SaveBinding::Create());
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Disconnected>() == 2; }));
+  CHECK_EQ(g.Count<ap::event::BindProposed>(), 1);
+  CHECK_FALSE(g.client.Binding().Bound());
+}
+
+TEST_CASE("fake_declined_room_cannot_inherit_another_rooms_proposal") {
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  Game g(dir.path);
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  g.client.Check(1001);
+  g.client.Connect(server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto first = g.LastProposal();
+  REQUIRE(g.client.AnswerBind(first.proposal_id, ap::BindDecision::kDecline));
+
+  server.WithRoom([](fake::Room& r) { r.seed = "another-room"; });
+  server.Drop();
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  const auto other_id = g.LastProposal().proposal_id;
+
+  server.WithRoom([&](fake::Room& r) { r.seed = first.seed; });
+  server.Drop();
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 3; }));
+  CHECK_EQ(g.Count<ap::event::BindProposed>(), 2);
+  CHECK_FALSE(g.client.AnswerBind(other_id, ap::BindDecision::kConfirm));
+  CHECK_FALSE(g.client.AnswerBind(other_id, ap::BindDecision::kDecline));
+  CHECK_FALSE(g.client.Binding().Bound());
+}
+
+TEST_CASE("fake_progress_from_a_replaced_connection_is_dropped") {
+  fake::Server const first(RoomWith(0));
+  auto room = RoomWith(0);
+  room.seed = "another-room";
+  fake::Server const second(std::move(room));
+  ap::SessionConfig cfg;
+  cfg.game = "Test Game";
+  std::binary_semaphore handshake_observed{0};
+  std::binary_semaphore continue_io{0};
+  std::atomic_bool io_resumed{false};
+  uint64_t first_connection = 0;
+  auto session = ap::SessionTestAccess::WithHooks(cfg, [&](ap::SessionEvent& event) {
+    const auto* connected = std::get_if<ap::event::Connected>(&event);
+    if (connected && first_connection == 0) {
+      first_connection = connected->connection_id;
+      handshake_observed.release();
+      io_resumed = continue_io.try_acquire_for(std::chrono::seconds(10));
+    }
+    return true;
+  });
+  auto wait_connected = [&] {
+    std::optional<ap::event::Connected> connected;
+    REQUIRE(fake::WaitUntil([&] {
+      for (auto& event : session.Poll()) {
+        if (auto* value = std::get_if<ap::event::Connected>(&event);
+            value && value->connection_id != first_connection) {
+          connected = std::move(*value);
+        }
+      }
+      return connected.has_value();
+    }));
+    return connected.value();
+  };
+  session.Connect(first.Url(), "Player");
+  REQUIRE(handshake_observed.try_acquire_for(std::chrono::seconds(5)));
+  // The hook holds dispatch after the first handshake. Progress is already queued when
+  // Connect retires that handshake, but it has not reached the socket.
+  CHECK(session.SendProgress(first_connection, {1001}, 30));
+  session.LocationChecks({1003});
+  session.StatusUpdate(10);
+  session.Connect(second.Url(), "Player");
+  continue_io.release();
+
+  const auto new_room = wait_connected();
+  REQUIRE(io_resumed.load());
+  CHECK_EQ(new_room.seed, "another-room");
+
+  // A caller can retain the old room's progress until its work reaches the session.
+  // The following Say is a barrier on the same socket for both queued sends.
+  CHECK(session.SendProgress(first_connection, {1001}, 30));
+  REQUIRE(session.SendProgress(new_room.connection_id, {1002}, 20));
+  session.LocationChecks({1004});
+  session.StatusUpdate(30);
+  session.Say("after progress sends");
+  REQUIRE(fake::WaitUntil([&] { return second.Count("Say") == 1; }));
+  auto checks = second.Commands("LocationChecks");
+  REQUIRE_EQ(checks.size(), 2);
+  CHECK_EQ(checks[0]["locations"], json::array({1002}));
+  CHECK_EQ(checks[1]["locations"], json::array({1004}));
+  auto statuses = second.Commands("StatusUpdate");
+  REQUIRE_EQ(statuses.size(), 2);
+  CHECK_EQ(statuses[0]["status"], 20);
+  CHECK_EQ(statuses[1]["status"], 30);
+  CHECK_EQ(first.Count("LocationChecks"), 0);
+  CHECK_EQ(first.Count("StatusUpdate"), 0);
+}
+
+TEST_CASE("fake_session_progress_wrappers_report_enqueue_failures") {
+  fake::Server const server(RoomWith(0));
+  ap::SessionConfig cfg;
+  cfg.game = "Test Game";
+  auto session = ap::SessionTestAccess::WithHooks(cfg, {}, InjectFailure);
+  session.Connect(server.Url(), "Player");
+  REQUIRE(fake::WaitUntil([&] {
+    auto events = session.Poll();
+    return std::ranges::any_of(events, [](const ap::SessionEvent& event) {
+      return std::holds_alternative<ap::event::Connected>(event);
+    });
+  }));
+
+  SUBCASE("location checks") { session.LocationChecks({1001}); }
+  SUBCASE("status update") { session.StatusUpdate(30); }
+  const auto events = session.Poll();
+  CHECK_EQ(std::ranges::count_if(events,
+                                 [](const ap::SessionEvent& event) {
+                                   const auto* log = std::get_if<ap::event::Log>(&event);
+                                   return log && log->level == ap::event::Log::Level::kError;
+                                 }),
+           1);
+  session.Say("after the enqueue failure");
+  REQUIRE(fake::WaitUntil([&] { return server.Count("Say") == 1; }));
+  CHECK_EQ(server.Count("LocationChecks"), 0U);
+  CHECK_EQ(server.Count("StatusUpdate"), 0U);
 }
 
 TEST_CASE("fake_bound_save_of_another_seed_is_refused") {
@@ -588,6 +1307,111 @@ TEST_CASE("fake_resync_unavailable_with_a_damaged_item_list_cache") {
   CHECK(g.Logged("kept under an old name"));
 }
 
+TEST_CASE("fake_resync_waits_for_progress_to_queue") {
+  using Operation = ap::ClientTestAccess::Operation;
+  ResyncSetup const s;
+  std::atomic_bool fail_progress{true};
+  std::atomic_bool fail_preparation{false};
+  Game g(Game::MakeConfig(s.dir.path), [&](Operation op) {
+    if ((op == Operation::kSendProgress && fail_progress.load()) ||
+        (op == Operation::kPrepareProgress && fail_preparation.load())) {
+      InjectFailure();
+    }
+  });
+  g.client.LoadSave(s.save);
+  CHECK(g.client.Check(1001) == ap::CheckResult::kSavedOffline);
+  auto progress_errors = [&] {
+    return std::ranges::count_if(g.events, [](const ap::Event& event) {
+      const auto* log = std::get_if<ap::event::Log>(&event);
+      return log && log->level == ap::event::Log::Level::kError;
+    });
+  };
+
+  g.client.Connect(s.server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::ServerRollback>() == 1; }));
+  g.RunFor(std::chrono::milliseconds(300));
+  CHECK_EQ(progress_errors(), 1);
+  CHECK_EQ(g.Count<ap::event::ResyncReady>(), 0U);
+  CHECK(g.client.PreviewResync().status == ap::ResyncPreview::Status::kNotReady);
+  CHECK_EQ(ChecksSent(s.server, 1001), 0U);
+
+  fail_progress = false;
+  g.client.Connect(s.server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::ResyncReady>() == 1; }));
+  CHECK_EQ(ChecksSent(s.server, 1001), 1U);
+
+  fail_preparation = true;
+  CHECK(g.client.Check(1002) == ap::CheckResult::kSavedOffline);
+  g.Frame();
+  CHECK_EQ(progress_errors(), 2);
+  CHECK(g.client.PreviewResync().status == ap::ResyncPreview::Status::kNotReady);
+  g.client.Say("after the incremental preparation failure");
+  REQUIRE(fake::WaitUntil([&] { return s.server.Count("Say") == 1; }));
+  CHECK_EQ(ChecksSent(s.server, 1002), 0U);
+
+  fail_preparation = false;
+  g.client.Connect(s.server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::ResyncReady>() == 2; }));
+  CHECK_EQ(ChecksSent(s.server, 1002), 1U);
+}
+
+TEST_CASE("fake_retiring_the_connection_invalidates_ready_resync") {
+  using Operation = ap::ClientTestAccess::Operation;
+  ResyncSetup const s;
+  std::atomic_bool pause{false};
+  std::binary_semaphore paused{0};
+  std::binary_semaphore resume{0};
+  Game g(Game::MakeConfig(s.dir.path), [&](Operation op) {
+    if (op != Operation::kAfterTick || !pause.exchange(false)) return;
+    paused.release();
+    (void)resume.try_acquire_for(std::chrono::seconds(10));
+  });
+  g.client.LoadSave(s.save);
+  g.client.Connect(s.server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::ResyncReady>() == 1; }));
+  REQUIRE(g.client.PreviewResync().status == ap::ResyncPreview::Status::kAvailable);
+
+  pause = true;
+  REQUIRE(paused.try_acquire_for(std::chrono::seconds(5)));
+  g.client.Disconnect();
+  CHECK(g.client.PreviewResync().status == ap::ResyncPreview::Status::kNotReady);
+  CHECK(g.client.Resync().status == ap::ResyncPreview::Status::kNotReady);
+  CHECK_EQ(g.client.Binding().applied_count, 5);
+  resume.release();
+}
+
+TEST_CASE("fake_resync_probe_failure_stays_unavailable") {
+  using Operation = ap::ClientTestAccess::Operation;
+  ResyncSetup const s;
+  std::optional<Operation> phase;
+  SUBCASE("probe preparation") { phase = Operation::kPrepareProbe; }
+  SUBCASE("probe enqueue") { phase = Operation::kQueueProbe; }
+  SUBCASE("progress dispatch") { phase = Operation::kDispatchProgress; }
+  REQUIRE(phase);
+  std::atomic_bool fail_probe{true};
+  Game g(Game::MakeConfig(s.dir.path), [&](Operation op) {
+    if (op == *phase && fail_probe.load()) InjectFailure();
+  });
+  g.client.LoadSave(s.save);
+  REQUIRE(g.client.Check(1001) == ap::CheckResult::kSavedOffline);
+  const auto previous_syncs = s.server.Count("Sync");
+  g.client.Connect(s.server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] {
+    return std::ranges::any_of(g.events, [](const ap::Event& event) {
+      const auto* log = std::get_if<ap::event::Log>(&event);
+      return log && log->level == ap::event::Log::Level::kError;
+    });
+  }));
+  g.client.Say("after the progress or probe failure");
+  REQUIRE(fake::WaitUntil([&] { return s.server.Count("Say") == 1; }));
+  CHECK_EQ(s.server.Count("Sync"), previous_syncs);
+  CHECK(g.client.PreviewResync().status == ap::ResyncPreview::Status::kNotReady);
+
+  fail_probe = false;
+  g.client.Connect(s.server.Url(), "Player");
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::ResyncReady>() == 1; }));
+}
+
 TEST_CASE("fake_resync_waits_for_the_readiness_probe") {
   ResyncSetup s;
   struct Held {
@@ -607,7 +1431,7 @@ TEST_CASE("fake_resync_waits_for_the_readiness_probe") {
   Game g(s.dir.path);
   g.client.LoadSave(s.save);
   g.client.Connect(s.server.Url(), "Player");
-  CHECK(
+  REQUIRE(
       g.RunUntil([&] { return g.Count<ap::event::ServerRollback>() == 1 && probe_count() == 1; }));
 
   // Sync, then the probe, after the resent check log, on the same connection.
@@ -632,9 +1456,13 @@ TEST_CASE("fake_resync_waits_for_the_readiness_probe") {
   CHECK(g.client.Resync().status == ap::ResyncPreview::Status::kNotReady);
   CHECK((g.client.Binding().applied_count == 5 && g.client.InServerRollback()));
 
-  // The connection drops with the probe unanswered; the new connection probes again.
-  s.server.Drop();
-  CHECK(g.RunUntil([&] { return probe_count() == 2; }));
+  // Retire the connection with the probe unanswered; the next connection probes again.
+  SUBCASE("unexpected loss") { s.server.Drop(); }
+  SUBCASE("explicit replacement") {
+    g.client.Connect(s.server.Url(), "Player");
+    CHECK(g.client.Resync().status == ap::ResyncPreview::Status::kNotReady);
+  }
+  REQUIRE(g.RunUntil([&] { return probe_count() == 2; }));
 
   // The first connection's probe, answered late on the new one: stale, ignored.
   auto answer = [&](size_t k) {
@@ -825,11 +1653,15 @@ TEST_CASE("fake_drop_while_a_bind_is_proposed") {
   g.client.Check(1001);
   g.client.Connect(server.Url(), "Player");
 
-  CHECK(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto old_id = g.LastProposal().proposal_id;
 
   server.Stop();  // the player answers after the connection is gone
-  CHECK(g.RunUntil([&] { return !g.IsConnected(); }));
-  g.client.ConfirmBind();  // too late: nothing happens
+  REQUIRE(fake::WaitUntil([&] { return !g.IsConnected(); }));
+  CHECK_FALSE(g.client.AnswerBind(old_id, ap::BindDecision::kConfirm));
+  CHECK_FALSE(g.client.AnswerBind(old_id, ap::BindDecision::kDecline));
+  g.client.ConfirmBind();
+  g.client.DeclineBind();
   g.RunFor(std::chrono::milliseconds(200));
   CHECK(g.Count<ap::event::SaveBound>() == 0);
   CHECK(!g.client.Binding().Bound());
@@ -837,7 +1669,7 @@ TEST_CASE("fake_drop_while_a_bind_is_proposed") {
   server.Start();
   CHECK(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; },
                    std::chrono::seconds(20)));  // asked again
-  g.client.ConfirmBind();
+  CHECK(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
   CHECK(g.RunUntil([&] { return g.applied.size() == 3; }));
   CHECK(g.Count<ap::event::SaveBound>() == 1);
   if (const auto* b = g.Last<ap::event::SaveBound>()) CHECK_EQ(b->merged_checks, 1);

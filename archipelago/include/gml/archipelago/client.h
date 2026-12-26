@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,8 +40,8 @@ struct Config {
   std::filesystem::path check_log_dir;
   // Where the location, item list and data package caches live; empty: check_log_dir.
   std::filesystem::path cache_dir;
-  // An unbound save binds to the first slot it connects to only after ConfirmBind() (on
-  // event::BindProposed). Off: it binds at once.
+  // An unbound save binds to the first slot it connects to after AnswerBind() confirms
+  // its event::BindProposed. Off: it binds at once.
   bool confirm_bind = true;
 };
 
@@ -57,13 +58,16 @@ enum class OwnItem : uint8_t {
   kAlreadyGiven,  // the game already gave it (a native pickup left in place): nothing is offered
 };
 
+enum class BindDecision : uint8_t { kConfirm, kDecline };
+
 namespace event {
-// The unbound save can bind to this slot: answer with ConfirmBind() or DeclineBind().
+// The unbound save can bind to this slot: answer with AnswerBind().
 struct BindProposed {
   std::string seed;
   int slot = 0;
   std::string slot_name;
   size_t unbound_checks = 0;  // checks the save made so far, which would go to this slot
+  uint64_t proposal_id = 0;   // unique to this proposal within the Client
 };
 // The save is now bound; store client.Binding() with the next save.
 struct SaveBound {
@@ -153,9 +157,14 @@ class Client {
   void UnloadSave();  // back at the main menu
   // What to store in the save, written in the same save write as the items' effects.
   [[nodiscard]] SaveBinding Binding() const;
-  // The answers to event::BindProposed.
-  void ConfirmBind();
+  // Compatibility calls answer the current proposal without checking its identity.
+  void ConfirmBind();  // can open, merge and rename logs and read caches synchronously
   void DeclineBind();  // stays unbound; proposed again on the next Connect()
+  // Answers only the named current proposal. False if it was superseded, already
+  // answered, or the room disconnected. Use this when validating an event from Poll().
+  // Confirmation can open, merge and rename logs and read caches synchronously. A current
+  // answer that encounters an operational error reports it through Log, when available.
+  [[nodiscard]] bool AnswerBind(uint64_t proposal_id, BindDecision decision) noexcept;
 
   // The events since the last call, in order (SPEC.md, "Events"). Call it every frame.
   std::vector<Event> Poll();
@@ -227,6 +236,29 @@ class Client {
   void SetNotify(const std::vector<std::string>& keys);
 
  private:
+  // std-exception: testing -- Inject failures at boundaries hidden from the game and server.
+  friend struct ClientTestAccess;
+  enum class Operation : uint8_t {
+    kPropose,
+    kBind,
+    kAfterBind,
+    kConnect,
+    kPrepareProgress,
+    kSendProgress,
+    kAfterTick,
+    kPrepareProbe,
+    kQueueProbe,
+    kLoadSave,
+    kAttachSave,
+    kLoadLocations,
+    kPackageNames,
+    kFallbackName,
+    kDispatchProgress
+  };
+  Client(Config config, std::function<void(Operation)> before_operation);
+  [[nodiscard]] bool AnswerCurrentBind(std::optional<uint64_t> proposal_id,
+                                       BindDecision decision) noexcept;
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
