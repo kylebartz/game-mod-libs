@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,8 +16,11 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <fcntl.h>
 #include <io.h>
 #include <share.h>
+
+#include <sys/stat.h>
 #else
 #include <unistd.h>
 #endif
@@ -185,6 +189,17 @@ std::string FileSafe(std::string_view in) {
   return out;
 }
 
+std::string Narrow(const fs::path& path) {
+  try {
+    const auto utf8 = path.u8string();
+    return {utf8.begin(), utf8.end()};
+  } catch (const std::system_error&) {
+    // MSVC's u8string() throws for the unpaired surrogate in
+    // check_log_test.cc's log_reports_failed_creation_when_the_path_is_not_valid_unicode.
+    return "<path unavailable as UTF-8>";
+  }
+}
+
 std::FILE* OpenFile(const fs::path& path, const char* mode) {
 #ifdef _WIN32
   std::string_view const narrow_mode(mode);
@@ -195,14 +210,33 @@ std::FILE* OpenFile(const fs::path& path, const char* mode) {
 #endif
 }
 
-std::FILE* OpenNewFile(const fs::path& path) {
+WriteNewResult WriteNewFile(const fs::path& path, std::string_view data) {
 #ifdef _WIN32
-  // NOLINTNEXTLINE(misc-const-correctness) -- _wfopen_s requires a mutable FILE** out parameter.
-  std::FILE* file = nullptr;
-  return _wfopen_s(&file, path.c_str(), L"wbx") == 0 ? file : nullptr;
+  // The static Windows CRT rejects _wfopen_s mode "wbx" (issue #37).
+  // https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/sopen-s-wsopen-s
+  // NOLINTNEXTLINE(misc-const-correctness) -- _wsopen_s writes the descriptor here.
+  int fd = -1;
+  if (_wsopen_s(&fd, path.c_str(), _O_WRONLY | _O_BINARY | _O_CREAT | _O_EXCL, _SH_SECURE,
+                _S_IREAD | _S_IWRITE) == 0) {
+    // Write without allocating a stream after creation. _write counts bytes in an int.
+    // https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/write
+    while (!data.empty()) {
+      const auto chunk = data.substr(0, static_cast<size_t>(std::numeric_limits<int>::max()));
+      const int written = _write(fd, chunk.data(), static_cast<unsigned int>(chunk.size()));
+      if (written <= 0) break;
+      data.remove_prefix(static_cast<size_t>(written));
+    }
+    const bool synced = data.empty() && _commit(fd) == 0;
+    return _close(fd) == 0 && synced ? WriteNewResult::kWritten : WriteNewResult::kWriteFailed;
+  }
 #else
-  return OpenFile(path, "wbx");
+  if (auto* file = OpenFile(path, "wbx")) {
+    return WriteAll(file, data) ? WriteNewResult::kWritten : WriteNewResult::kWriteFailed;
+  }
 #endif
+  std::error_code ec;
+  return fs::exists(fs::symlink_status(path, ec)) ? WriteNewResult::kOccupied
+                                                  : WriteNewResult::kOpenFailed;
 }
 
 bool WriteAll(std::FILE* f, std::string_view data) {
@@ -249,29 +283,39 @@ std::optional<FileState> ReplaceFileContents(const fs::path& path, std::string_v
                                              std::optional<FileState> expected) {
   fs::path tmp = path;
   tmp += ".tmp";
-  std::FILE* f = OpenNewFile(tmp);
+  auto result = WriteNewFile(tmp, data);
   std::error_code ec;
-  for (size_t suffix = 2; f == nullptr && fs::exists(fs::symlink_status(tmp, ec)); ++suffix) {
+  for (size_t suffix = 2; result == WriteNewResult::kOccupied; ++suffix) {
     tmp = path;
     tmp += ".tmp." + std::to_string(suffix);
-    f = OpenNewFile(tmp);
+    result = WriteNewFile(tmp, data);
   }
-  if (f == nullptr) {
-    error = "can't create " + tmp.string();
+  if (result == WriteNewResult::kOpenFailed) {
+    error = "can't create " + Narrow(tmp);
     return std::nullopt;
   }
 
-  const auto prepared = WriteAll(f, data) ? ReadFileState(tmp) : std::nullopt;
-  if (!prepared || !prepared->exists || prepared->size != data.size()) {
-    error = "can't write " + tmp.string();
-  } else if (expected && ReadFileState(path) != expected) {
-    error = path.string() + " changed while it was being replaced";
-  } else {
+  const auto prepared = result == WriteNewResult::kWritten ? ReadFileState(tmp) : std::nullopt;
+  const bool written = prepared && prepared->exists && prepared->size == data.size();
+  const bool changed = written && expected && ReadFileState(path) != expected;
+  if (written && !changed) {
     fs::rename(tmp, path, ec);
     if (!ec) return prepared;
-    error = "can't replace " + path.string() + " (" + ec.message() + ")";
   }
-  fs::remove(tmp, ec);
+
+  // Remove the temporary we created before converting paths or building an error string.
+  std::error_code remove_error;
+  fs::remove(tmp, remove_error);
+  if (!written) {
+    error = "can't write " + Narrow(tmp);
+  } else if (changed) {
+    error = Narrow(path) + " changed while it was being replaced";
+  } else {
+    error = "can't replace " + Narrow(path) + " (" + ec.message() + ")";
+  }
+  if (remove_error) {
+    error += ". Can't remove " + Narrow(tmp) + " (" + remove_error.message() + ")";
+  }
   return std::nullopt;
 }
 

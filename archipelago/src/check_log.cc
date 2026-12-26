@@ -222,9 +222,9 @@ CheckLog::OpenResult CheckLog::Open(const fs::path& path, const LogOwner& owner)
   if (!fs::exists(path, ec)) {
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
     const auto header = FormatHeader(owner);
-    std::FILE* f = text::OpenNewFile(path);
-    if ((f == nullptr) || !text::WriteAll(f, header) || !RememberWrittenFile(header.size())) {
-      error_ = "can't create " + path.string();
+    if (text::WriteNewFile(path, header) != text::WriteNewResult::kWritten ||
+        !RememberWrittenFile(header.size())) {
+      error_ = "can't create " + text::Narrow(path);
       return OpenResult::kFailed;
     }
     writable_ = true;
@@ -234,22 +234,22 @@ CheckLog::OpenResult CheckLog::Open(const fs::path& path, const LogOwner& owner)
   RememberFileState();
   auto content = text::ReadFile(path);
   if (!content) {
-    error_ = "can't read " + path.string();
+    error_ = "can't read " + text::Narrow(path);
     return OpenResult::kFailed;
   }
 
   auto parsed = Parse(*content);
   if (!FileUnchanged()) {
-    error_ = path.string() + " changed while it was being read";
+    error_ = text::Narrow(path) + " changed while it was being read";
     return OpenResult::kFailed;
   }
-  for (auto& w : parsed.warnings) Warn(path.filename().string() + " " + w);
+  for (auto& w : parsed.warnings) Warn(text::Narrow(path.filename()) + " " + w);
   if (parsed.status == ParsedLog::Status::kUnreadable) {
-    error_ = path.string() + " is unreadable: " + parsed.error;
+    error_ = text::Narrow(path) + " is unreadable: " + parsed.error;
     return OpenResult::kUnreadable;
   }
   if (!parsed.owner.SameOwner(owner)) {
-    error_ = path.string() + " belongs to " +
+    error_ = text::Narrow(path) + " belongs to " +
              (parsed.owner.Unbound()
                   ? "save " + parsed.owner.save_id
                   : "seed " + parsed.owner.seed + " slot " + std::to_string(parsed.owner.slot));
@@ -257,7 +257,7 @@ CheckLog::OpenResult CheckLog::Open(const fs::path& path, const LogOwner& owner)
   }
 
   if (!owner.Unbound() && parsed.owner.slot_name != owner.slot_name) {
-    Warn(path.filename().string() + " names slot '" + parsed.owner.slot_name + "', not '" +
+    Warn(text::Narrow(path.filename()) + " names slot '" + parsed.owner.slot_name + "', not '" +
          owner.slot_name + "'");
   }
 

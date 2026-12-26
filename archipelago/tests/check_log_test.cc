@@ -3,17 +3,26 @@
 
 #include "gml/archipelago/check_log.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <iterator>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "doctest/doctest.h"
@@ -90,6 +99,67 @@ TEST_CASE("log_creates_file_with_header") {
   CHECK(Read(path) == kHeader);
   CHECK(log.Writable());
 }
+
+TEST_CASE("log_rejects_a_wrong_owner_at_a_unicode_path") {
+  const auto path = TempFile("x").parent_path() / u8"\u96EA.checks";
+  Write(path, kHeader);
+  const LogOwner save{.seed = {}, .slot = -1, .slot_name = {}, .save_id = "0123abcd"};
+  CheckLog log;
+  CHECK(log.Open(path, save) == CheckLog::OpenResult::kUnreadable);
+  CHECK(log.Error().ends_with("\xE9\x9B\xAA.checks belongs to seed 38274619283746 slot 2"));
+  CHECK_FALSE(log.Writable());
+  CHECK_EQ(Read(path), kHeader);
+}
+
+#ifdef _WIN32
+TEST_CASE("log_reports_failed_creation_when_the_path_is_not_valid_unicode") {
+  const auto parent = TempFile("file");
+  Write(parent, "existing file");
+  const auto path = parent / L"\xD800.checks";
+
+  CheckLog log;
+  CHECK(log.Open(path, kBinding) == CheckLog::OpenResult::kFailed);
+  CHECK(log.Error().ends_with("<path unavailable as UTF-8>"));
+  CHECK_FALSE(log.Writable());
+  CHECK_EQ(Read(parent), "existing file");
+}
+
+TEST_CASE("log_failed_replacement_at_a_unicode_path_removes_only_its_temporary") {
+  const auto dir = TempFile("x").parent_path();
+  const auto destination = dir / u8"\u96EA.checks";
+  const auto occupied = dir / u8"\u96EA.checks.tmp";
+  Write(destination, kHeader);
+  Write(occupied, "occupied");
+  CheckLog log;
+  REQUIRE(log.Open(destination, kBinding) == CheckLog::OpenResult::kOpened);
+
+  const auto unbound_path = TempFile("unbound-0123abcd.checks");
+  const LogOwner save{.seed = {}, .slot = -1, .slot_name = {}, .save_id = "0123abcd"};
+  Write(unbound_path, "archipelago-checks 1\nsave 0123abcd\ncheck 5 2026-12-21T18:00:01Z 0.3.0\n");
+  CheckLog unbound;
+  REQUIRE(unbound.Open(unbound_path, save) == CheckLog::OpenResult::kOpened);
+
+  {
+    // Permit reading for the merge but deny the delete access needed to replace the log.
+    // https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
+    auto* const handle =
+        CreateFileW(destination.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(handle != INVALID_HANDLE_VALUE);
+    const std::unique_ptr<void, decltype(&CloseHandle)> lock(handle, &CloseHandle);
+    CHECK_EQ(log.MergeFrom(unbound), 1);
+  }
+  CHECK(log.HasCheck(5));
+  CHECK_EQ(log.Unwritten(), 1);
+  CHECK_EQ(Read(destination), kHeader);
+  CHECK_EQ(Read(occupied), "occupied");
+  CHECK_EQ(std::distance(fs::directory_iterator(dir), fs::directory_iterator{}), 2);
+  const auto warnings = log.TakeWarnings();
+  REQUIRE_EQ(warnings.size(), 1);
+  CHECK(warnings.front().starts_with("can't replace "));
+  CHECK(warnings.front().find("\xE9\x9B\xAA.checks") != std::string::npos);
+}
+#endif
 
 TEST_CASE("log_appends_and_reloads") {
   auto path = TempFile("checks.txt");
@@ -399,6 +469,44 @@ TEST_CASE("log_unbound_header_and_merge") {
   CHECK_EQ(parsed.entries.size(), 3);
   CHECK_EQ(parsed.entries[0].time, "2026-12-21T17:00:00Z");  // the slot's own entry stays
 }
+
+TEST_CASE("log_creates_and_reopens_an_unbound_file_at_a_unicode_path") {
+  const auto dir = TempFile("x").parent_path() / u8"\u96EA";
+  const auto path = dir / "unbound-0123abcd.checks";
+  const LogOwner save{.seed = {}, .slot = -1, .slot_name = {}, .save_id = "0123abcd"};
+  CheckLog log;
+  REQUIRE(log.Open(path, save) == CheckLog::OpenResult::kCreated);
+  CHECK(log.AppendCheck(5, "2026-12-21T18:00:01Z", "0.3.0"));
+
+  CheckLog reopened;
+  REQUIRE(reopened.Open(path, save) == CheckLog::OpenResult::kOpened);
+  CHECK(reopened.HasCheck(5));
+}
+
+#ifdef _WIN32
+TEST_CASE("log_creates_an_unbound_file_when_crt_streams_are_exhausted") {
+  const auto path = TempFile("unbound-0123abcd.checks");
+  const LogOwner save{.seed = {}, .slot = -1, .slot_name = {}, .save_id = "0123abcd"};
+  {
+    std::vector<std::unique_ptr<std::FILE, int (*)(std::FILE*)>> streams;
+    // _getmaxstdio bounds the number of stream slots in this process.
+    // https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/getmaxstdio
+    for (int i = 0; i < _getmaxstdio(); ++i) {
+      std::unique_ptr<std::FILE, int (*)(std::FILE*)> stream(
+          gml::archipelago::text::OpenFile("NUL", "wb"), &std::fclose);
+      if (!stream) {
+        REQUIRE_EQ(errno, EMFILE);
+        break;
+      }
+      streams.push_back(std::move(stream));
+    }
+    REQUIRE_FALSE(streams.empty());
+    CheckLog log;
+    REQUIRE(log.Open(path, save) == CheckLog::OpenResult::kCreated);
+  }
+  CHECK_EQ(Read(path), "archipelago-checks 1\nsave 0123abcd\n");
+}
+#endif
 
 TEST_CASE("log_keeps_failed_writes_and_retries_them") {
   auto path = TempFile("locked.checks");

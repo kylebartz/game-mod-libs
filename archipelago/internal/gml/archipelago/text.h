@@ -41,9 +41,15 @@ bool ParseInt(std::string_view s, T& out, int base = 10) {
 // Safe in file names on every platform: [A-Za-z0-9._-] kept, the rest %XX.
 std::string FileSafe(std::string_view in);
 
+// Windows uses UTF-8 or a placeholder if conversion fails. Linux preserves native path bytes.
+std::string Narrow(const std::filesystem::path& path);
+
 std::FILE* OpenFile(const std::filesystem::path& path, const char* mode);  // shared on Windows
-std::FILE* OpenNewFile(const std::filesystem::path& path);  // fails if the path exists
-bool WriteAll(std::FILE* f, std::string_view data);         // writes, flushes, syncs, closes
+bool WriteAll(std::FILE* f, std::string_view data);  // writes, flushes, syncs, closes
+
+enum class WriteNewResult : uint8_t { kWritten, kOccupied, kOpenFailed, kWriteFailed };
+// Exclusively creates, writes and syncs a file. A write failure may leave a partial file.
+[[nodiscard]] WriteNewResult WriteNewFile(const std::filesystem::path& path, std::string_view data);
 std::optional<std::string> ReadFile(const std::filesystem::path& path);
 struct FileState {
   bool exists = false;
