@@ -52,8 +52,8 @@ FetchContent_Declare(
 )
 FetchContent_Declare(
   gml_archipelago_apclientpp
-  URL https://github.com/black-sliver/apclientpp/archive/refs/tags/v0.6.6.tar.gz
-  URL_HASH SHA256=bf5390051c078c9ed43a2e135a315e589ca6e2427b4623a2ad391ae21b5ba1c0
+  URL https://github.com/black-sliver/apclientpp/archive/refs/tags/v0.6.7.tar.gz
+  URL_HASH SHA256=2fa3e905b3859388933226977982faeea1ea25fec51abc457da165e241f102d1
   SOURCE_SUBDIR no-cmake
 )
 
