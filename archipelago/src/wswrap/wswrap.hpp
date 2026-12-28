@@ -25,8 +25,9 @@
 #include <string>
 #include <utility>
 
-#include "ixwebsocket/IXNetSystem.h"
 #include "ixwebsocket/IXWebSocket.h"
+
+#include "gml/archipelago/net_system.h"
 
 namespace wswrap {
 
@@ -82,7 +83,6 @@ class WS final {
         hclose_(std::move(hclose)),
         hmessage_(std::move(hmessage)),
         herror_(std::move(herror)) {
-    ix::initNetSystem();
     shared_->observer = CurrentObserver();
 
     ws_.setUrl(uri);
@@ -138,7 +138,6 @@ class WS final {
 
   ~WS() {
     ws_.stop();  // joins IXWebSocket's thread; never called from it
-    ix::uninitNetSystem();
   }
 
   WS(const WS&) = delete;
@@ -206,6 +205,7 @@ class WS final {
     if (hclose_) hclose_();
   }
 
+  gml::archipelago::NetSystemUse net_;  // first: released after the socket
   std::shared_ptr<Shared> shared_;
   onopen_handler hopen_;
   onclose_handler hclose_;

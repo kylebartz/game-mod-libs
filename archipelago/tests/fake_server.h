@@ -31,6 +31,7 @@
 
 #include "nlohmann/json.hpp"
 
+#include "archipelago/internal/gml/archipelago/net_system.h"
 #include "gml/archipelago/items.h"
 
 namespace ix {
@@ -144,6 +145,7 @@ class Server {
   void OnText(Conn& c, const std::string& text);
   bool Listen();
 
+  gml::archipelago::NetSystemUse net_;  // first: released after every socket
   mutable std::recursive_mutex m_;
   Room room_;
   Hook hook_;

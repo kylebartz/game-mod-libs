@@ -625,6 +625,9 @@ all), checks, the goal and scouts. It passes on `Connected`, `Disconnected`, `Re
     thread. Confirmation through `AnswerBind()` or `ConfirmBind()` also opens, merges and renames
     logs and can read caches on the caller's thread. `Check()` syncs the log to disk before it
     returns. The I/O thread writes the caches and confirmations.
+*   Sessions in one process may disconnect and be destroyed at the same time. They share the
+    network library's process-wide state (Winsock, and Mbed TLS's crypto state), which the first
+    one sets up and the last one releases.
 
 ### Events
 

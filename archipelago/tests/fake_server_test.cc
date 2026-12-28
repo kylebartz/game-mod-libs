@@ -21,6 +21,7 @@
 #include <functional>
 #include <ios>
 #include <map>
+#include <memory>
 #include <new>
 #include <optional>
 #include <random>
@@ -1280,6 +1281,29 @@ TEST_CASE("fake_progress_from_a_replaced_connection_is_dropped") {
   CHECK_EQ(statuses[1]["status"], 30);
   CHECK_EQ(first.Count("LocationChecks"), 0);
   CHECK_EQ(first.Count("StatusUpdate"), 0);
+}
+
+// Two sessions share IXWebSocket's process-wide network state (#36): one is torn down while the
+// other disconnects, so both I/O threads release their sockets at once.
+TEST_CASE("fake_two_sessions_tear_down_at_once") {
+  fake::Server const server(RoomWith(0));
+  ap::SessionConfig cfg;
+  cfg.game = "Test Game";
+  auto first = std::make_unique<ap::Session>(cfg);
+  auto second = std::make_unique<ap::Session>(cfg);
+  for (auto* session : {first.get(), second.get()}) {
+    session->Connect(server.Url(), "Player");
+    REQUIRE(fake::WaitUntil([&] {
+      return std::ranges::any_of(session->Poll(), [](const ap::SessionEvent& event) {
+        return std::holds_alternative<ap::event::Connected>(event);
+      });
+    }));
+  }
+
+  first->Disconnect();
+  second.reset();
+  first.reset();
+  CHECK(fake::WaitUntil([&] { return server.OpenConnections() == 0; }));
 }
 
 TEST_CASE("fake_session_progress_wrappers_report_enqueue_failures") {

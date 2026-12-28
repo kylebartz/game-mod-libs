@@ -20,7 +20,6 @@
 #include <vector>
 
 #include "ixwebsocket/IXConnectionState.h"
-#include "ixwebsocket/IXNetSystem.h"
 #include "ixwebsocket/IXWebSocket.h"
 #include "ixwebsocket/IXWebSocketMessage.h"
 #include "ixwebsocket/IXWebSocketMessageType.h"
@@ -37,7 +36,6 @@ void Conn::Close() {
 }
 
 Server::Server(Room room) : room_(std::move(room)) {
-  ix::initNetSystem();
   if (!Listen()) throw std::runtime_error("fake server: can't listen on 127.0.0.1");
   sender_ = std::thread([this] {
     try {
@@ -58,8 +56,6 @@ Server::~Server() {
   }
   out_cv_.notify_all();
   sender_.join();
-
-  ix::uninitNetSystem();
 }
 
 void Server::Post(Outgoing out) {

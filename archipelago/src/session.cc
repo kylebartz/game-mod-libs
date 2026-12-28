@@ -42,10 +42,12 @@
 #include <system_error>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "ixwebsocket/IXNetSystem.h"
 #include "nlohmann/json.hpp"
 #include "nlohmann/json_fwd.hpp"
 
@@ -128,9 +130,46 @@ GML_AP_PRINTF(2, 3) int ApFprintf(std::FILE* /*unused*/, const char* format, ...
 #undef printf
 #undef fprintf
 
+#include "gml/archipelago/net_system.h"
 #include "gml/archipelago/text.h"
 
 namespace gml::archipelago {
+namespace {
+
+// The users of IXWebSocket's network state (net_system.h). Set up and released under the lock, so
+// a user that arrives while the last one releases it waits, then sets it up again. Constant
+// initialised and trivially destructible, so it needs no heap and runs no code at load or exit.
+struct NetSystemUsers {
+  std::mutex mutex;
+  int count = 0;  // guarded by mutex
+};
+static_assert(std::is_trivially_destructible_v<NetSystemUsers>);
+
+NetSystemUsers& Users() {
+  static constinit NetSystemUsers users;
+  return users;
+}
+
+}  // namespace
+
+NetSystemUse::NetSystemUse() {
+  auto& users = Users();
+  std::scoped_lock const lock(users.mutex);
+  // A failed setup (WSAStartup on Windows) isn't counted, so nothing calls the cleanup it would
+  // need; the owner's socket then fails as it would have, and the next user tries again.
+  if (users.count == 0 && !ix::initNetSystem()) return;
+  ++users.count;
+  counted_ = true;
+}
+
+NetSystemUse::~NetSystemUse() {
+  if (!counted_) return;
+
+  auto& users = Users();
+  std::scoped_lock const lock(users.mutex);
+  if (--users.count == 0) ix::uninitNetSystem();
+}
+
 namespace {
 
 using json = nlohmann::json;
