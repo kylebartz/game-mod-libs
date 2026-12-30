@@ -142,7 +142,7 @@ and built into the host. The host is never shipped, so a mod ships none of it; o
 
 | Project | Version | License | Used for |
 |---|---|---|---|
-| [safetyhook](https://github.com/cursey/safetyhook) | 0.8.0 | BSL-1.0 | the trampolines of the host's inline hooks |
+| [safetyhook](https://github.com/cursey/safetyhook) | 0.9.1 | BSL-1.0 | the trampolines of the host's inline hooks |
 | [Zydis](https://github.com/zyantific/zydis) | 4.1.0, in safetyhook's amalgamation | MIT | decoding the instructions a hook moves |
 
 ## License
