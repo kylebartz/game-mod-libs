@@ -23,8 +23,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 include(FetchContent)
 FetchContent_Declare(
   safetyhook
-  URL https://github.com/cursey/safetyhook/releases/download/v0.8.0/safetyhook-amalgamated-zydis.zip
-  URL_HASH SHA256=b2389535b819c75cd06c185fabc924c19d95075c46ad4def887b0aa0e0010827
+  URL https://github.com/cursey/safetyhook/releases/download/v0.9.1/safetyhook-amalgamated-zydis.zip
+  URL_HASH SHA256=bd636131be3a95931df0d256686aa792a2ff8d9c7adc73773f27982ee2d8d334
 )
 FetchContent_MakeAvailable(safetyhook)
 add_library(
