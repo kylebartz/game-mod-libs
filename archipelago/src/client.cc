@@ -1002,25 +1002,34 @@ Client::Client(Config config, std::function<void(Operation)> before_operation)
 Client::~Client() = default;
 
 void Client::Connect(std::string server, std::string slot_name, std::string password) {
-  std::scoped_lock const lock(impl_->m);
-  auto& i = *impl_;
-  const auto queue = [&]() -> bool {
-    try {
-      if (i.before_operation) i.before_operation(Operation::kConnect);
-      return i.session->TryConnect(
-          {.server = std::move(server), .slot_name = slot_name, .password = std::move(password)});
-    } catch (...) {
-      return false;
-    }
-  };
-  if (!queue()) {
-    i.ReportOperationError("could not queue Archipelago connection change");
+  if (RequestConnect(std::move(server), std::move(slot_name), std::move(password))) return;
+  try {
+    std::scoped_lock const lock(impl_->m);
+    impl_->ReportOperationError("could not queue Archipelago connection change");
+  } catch (...) {
     return;
   }
-  i.resync_ready = false;
-  i.slot_name.swap(slot_name);
-  i.declined.clear();
-  if (i.save == Impl::Save::kProposed) i.save = Impl::Save::kUnbound;
+}
+
+bool Client::RequestConnect(std::string server, std::string slot_name,
+                            std::string password) noexcept {
+  try {
+    std::scoped_lock const lock(impl_->m);
+    auto& i = *impl_;
+    if (i.before_operation) i.before_operation(Operation::kConnect);
+    if (!i.session->TryConnect({.server = std::move(server),
+                                .slot_name = slot_name,
+                                .password = std::move(password)})) {
+      return false;
+    }
+    i.resync_ready = false;
+    i.slot_name.swap(slot_name);
+    i.declined.clear();
+    if (i.save == Impl::Save::kProposed) i.save = Impl::Save::kUnbound;
+  } catch (...) {
+    return false;
+  }
+  return true;
 }
 
 void Client::Disconnect() {
@@ -1047,6 +1056,14 @@ bool Client::RequestDisconnect() noexcept {
 }
 
 ConnectionState Client::State() const { return impl_->session->State(); }
+
+bool Client::IsConnected(uint64_t connection_id) const noexcept {
+  try {
+    return impl_->session->IsConnected(connection_id);
+  } catch (...) {
+    return false;
+  }
+}
 
 void Client::LoadSave(const SaveBinding& b) {
   std::scoped_lock const lock(impl_->m);

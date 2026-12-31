@@ -12,6 +12,7 @@
 // only reaches apclientpp's code.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cinttypes>
@@ -320,7 +321,7 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
   std::deque<std::function<void()>> commands;
   std::vector<SessionEvent> queue;
   ConnectionState state = ConnectionState::kDisconnected;
-  uint64_t connection_id = 0;  // advanced by the I/O thread on each successful slot handshake
+  uint64_t connection_id = 0;  // set by the I/O thread on each successful slot handshake
   std::optional<uint64_t> dispatch_failure;
   uint64_t requested_connection = 0;  // advanced synchronously by Connect() and Disconnect()
   uint64_t active_request = 0;        // request currently processed by the I/O thread
@@ -612,7 +613,9 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     {
       std::scoped_lock const lock(m);
       state = ConnectionState::kConnected;
-      ++connection_id;
+      // Unique within the process: an ID kept from another session never names this one's.
+      static std::atomic<uint64_t> last_connection_id{0};
+      connection_id = last_connection_id.fetch_add(1, std::memory_order_relaxed) + 1;
       players.clear();
       int last = 0;
       for (const auto& p : ap->get_players()) {

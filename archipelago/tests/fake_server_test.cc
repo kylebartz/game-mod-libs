@@ -1155,6 +1155,85 @@ TEST_CASE("fake_explicit_connect_retires_the_old_proposal_immediately") {
   CHECK(g.client.AnswerBind(current.proposal_id, ap::BindDecision::kConfirm));
 }
 
+TEST_CASE("fake_request_connect_reports_a_queue_failure_and_keeps_the_room") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  bool fail_connect = false;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (op == Operation::kConnect && fail_connect) InjectFailure();
+  });
+  g.bind = Game::Bind::kIgnore;
+  g.client.LoadSave(ap::SaveBinding::Create());
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+  const auto id = g.Last<ap::event::Connected>()->connection_id;
+  CHECK(g.client.IsConnected(id));
+
+  fail_connect = true;
+  CHECK_FALSE(g.client.RequestConnect(server.Url(), "Player"));
+  CHECK(g.client.IsConnected(id));
+  g.RunFor(std::chrono::milliseconds(100));
+  CHECK_FALSE(std::ranges::any_of(g.events, [](const ap::Event& event) {
+    const auto* log = std::get_if<ap::event::Log>(&event);
+    return log && log->level == ap::event::Log::Level::kError;
+  }));
+  CHECK_EQ(server.Count("Connect"), 1U);
+  CHECK(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+}
+
+TEST_CASE("fake_is_connected_names_only_the_latest_request") {
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  Game g(dir.path);
+  CHECK_FALSE(g.client.IsConnected(0));
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+  const auto first = g.Last<ap::event::Connected>()->connection_id;
+  CHECK(g.client.IsConnected(first));
+
+  // A newer request retires the old connection at once, before the I/O thread or a Poll.
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  CHECK_FALSE(g.client.IsConnected(first));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 2; }));
+  const auto second = g.Last<ap::event::Connected>()->connection_id;
+  CHECK(second != first);
+  CHECK(g.client.IsConnected(second));
+  CHECK_FALSE(g.client.IsConnected(first));
+
+  // The library's own reconnect after a drop is a new connection, seen without a Poll.
+  server.Drop();
+  REQUIRE(fake::WaitUntil([&] {
+    return server.Count("Connect") == 3 && g.client.State() == ap::ConnectionState::kConnected;
+  }));
+  CHECK_FALSE(g.client.IsConnected(second));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 3; }));
+  const auto third = g.Last<ap::event::Connected>()->connection_id;
+  CHECK(g.client.IsConnected(third));
+
+  REQUIRE(g.client.RequestDisconnect());
+  CHECK_FALSE(g.client.IsConnected(third));
+}
+
+TEST_CASE("fake_connection_ids_are_unique_across_clients") {
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  uint64_t old_id = 0;
+  {
+    Game old_game(dir.path);
+    REQUIRE(old_game.client.RequestConnect(server.Url(), "Player"));
+    REQUIRE(old_game.RunUntil([&] { return old_game.Count<ap::event::Connected>() == 1; }));
+    old_id = old_game.Last<ap::event::Connected>()->connection_id;
+  }
+  Game g(dir.path);
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+  CHECK(g.Last<ap::event::Connected>()->connection_id != old_id);
+  CHECK_FALSE(g.client.IsConnected(old_id));
+  CHECK(g.client.IsConnected(g.Last<ap::event::Connected>()->connection_id));
+}
+
 TEST_CASE("fake_save_loaded_during_connect_cannot_bind_the_retiring_room") {
   TempDir const dir;
   auto old_room = RoomWith(1);

@@ -143,11 +143,20 @@ class Client {
   // save connects as its own slot, whatever `slot_name` says. After a drop the client
   // reconnects by itself until Disconnect().
   void Connect(std::string server, std::string slot_name, std::string password = {});
+  // Requests the same connection change. On failure the request did not queue: nothing is
+  // logged, and the current connection and its proposal stay as they were. The caller handles
+  // the error.
+  [[nodiscard]] bool RequestConnect(std::string server, std::string slot_name,
+                                    std::string password = {}) noexcept;
   void Disconnect();  // and stays disconnected until the next Connect()
   // Requests the same disconnect. On failure the request did not queue and the session stays
   // as it was. The caller handles the error.
   [[nodiscard]] bool RequestDisconnect() noexcept;
   [[nodiscard]] ConnectionState State() const;
+  // Whether the connection of an event::Connected is the one the latest Connect(),
+  // RequestConnect() or Disconnect() asked for, and still connected. Connection IDs are unique
+  // within the process, so another Client's ID is never connected here.
+  [[nodiscard]] bool IsConnected(uint64_t connection_id) const noexcept;
 
   // The save the player is in. A new save starts as SaveBinding::Create(): unbound, with its own
   // check log, until it binds to the first slot it connects to.
