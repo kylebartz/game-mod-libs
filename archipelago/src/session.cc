@@ -613,7 +613,8 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     {
       std::scoped_lock const lock(m);
       state = ConnectionState::kConnected;
-      // Unique within the process: an ID kept from another session never names this one's.
+      // Unique within this loaded copy of the library: an ID kept from another session never
+      // names this one's.
       static std::atomic<uint64_t> last_connection_id{0};
       connection_id = last_connection_id.fetch_add(1, std::memory_order_relaxed) + 1;
       players.clear();

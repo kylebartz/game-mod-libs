@@ -146,11 +146,14 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     queued. Its caller reports the error and can close the client to ensure the socket is stopped.
     `RequestConnect()` requests the same connection change as `Connect()` and returns false,
     logging nothing, if it could not be queued; the current connection and proposal then stay
-    active. `IsConnected(connection_id)` says whether a `Connected` event's connection is the one
+    active and the earlier request stays the latest. True means only that the request was
+    queued: its server can still be unreachable or refuse the slot, which a `Refused` event or
+    no `Connected` shows. `IsConnected(connection_id)` says whether a `Connected` event's connection is the one
     the latest connection request asked for and is still connected: false as soon as a newer
     `Connect()`, `RequestConnect()` or `Disconnect()` is requested, after a drop, and for the ID
-    of another connection. Connection IDs are unique within the process, so one kept from another
-    `Client` is never connected. With both, a game can tell whether a `Connected` it polled
+    of another connection. Connection IDs are unique within one loaded copy of the library, so
+    one kept from another `Client` of that copy is never connected; a copy loaded again (a
+    reloaded module that links it) numbers from the start, so a game drops kept IDs on reload. With both, a game can tell whether a `Connected` it polled
     answers its own request before acting on it (for example before creating a save for that
     room).
 *   Declined, the save stays unbound and is proposed again on the next `Connect()` (not again in

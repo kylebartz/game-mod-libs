@@ -77,7 +77,7 @@ struct Connected {
   std::string seed, slot_name;
   std::string slot_data;  // JSON text
   std::vector<int64_t> checked_locations, missing_locations;
-  uint64_t connection_id = 0;  // identity of this slot connection, unique within the process
+  uint64_t connection_id = 0;  // this slot connection, unique within one loaded library copy
 };
 struct Disconnected {};
 struct Refused {

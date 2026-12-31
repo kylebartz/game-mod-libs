@@ -144,8 +144,9 @@ class Client {
   // reconnects by itself until Disconnect().
   void Connect(std::string server, std::string slot_name, std::string password = {});
   // Requests the same connection change. On failure the request did not queue: nothing is
-  // logged, and the current connection and its proposal stay as they were. The caller handles
-  // the error.
+  // logged, the current connection and its proposal stay as they were, and the earlier request
+  // stays the latest. The caller handles the error. True means only queued: the server can still
+  // be unreachable or refuse the slot (event::Refused).
   [[nodiscard]] bool RequestConnect(std::string server, std::string slot_name,
                                     std::string password = {}) noexcept;
   void Disconnect();  // and stays disconnected until the next Connect()
@@ -155,7 +156,8 @@ class Client {
   [[nodiscard]] ConnectionState State() const;
   // Whether the connection of an event::Connected is the one the latest Connect(),
   // RequestConnect() or Disconnect() asked for, and still connected. Connection IDs are unique
-  // within the process, so another Client's ID is never connected here.
+  // within one loaded copy of this library, so another Client's ID from it is never connected
+  // here; a copy loaded again (a reloaded module that links it) numbers from the start.
   [[nodiscard]] bool IsConnected(uint64_t connection_id) const noexcept;
 
   // The save the player is in. A new save starts as SaveBinding::Create(): unbound, with its own
