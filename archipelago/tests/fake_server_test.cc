@@ -1550,6 +1550,41 @@ TEST_CASE("fake_disconnect_event_failure_cannot_strand_a_connection_request") {
   }
 }
 
+TEST_CASE("fake_disconnect_event_failure_releases_the_old_slots_confirmations") {
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  const auto save = BoundSave(server, dir.path);
+  server.SetHook([](fake::Conn&, const json& command) {
+    return command.value("cmd", "") == "LocationScouts";
+  });
+  auto config = Game::MakeConfig(dir.path);
+  config.cache_dir = dir.path / "fresh-cache";
+  Game g(std::move(config), [](ap::ClientTestAccess::Operation op) {
+    if (op == ap::ClientTestAccess::Operation::kDisconnectEvent) InjectFailure();
+  });
+  g.client.LoadSave(save);
+  REQUIRE(g.client.Check(1002) == ap::CheckResult::kSavedOffline);
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  REQUIRE(g.RunUntil([&] { return g.client.PendingCheckCount() == 0; }));
+  CHECK_EQ(g.Count<ap::event::CheckConfirmed>(), 0);
+
+  REQUIRE(g.client.RequestDisconnect());
+  REQUIRE(g.RunUntil([&] { return g.client.IsDisconnected() && g.Logged("disconnect event"); }));
+  CHECK_EQ(std::ranges::count_if(g.events,
+                                 [](const ap::Event& event) {
+                                   const auto* log = std::get_if<ap::event::Log>(&event);
+                                   return log && log->level == ap::event::Log::Level::kError &&
+                                          log->text == "could not queue the disconnect event";
+                                 }),
+           1);
+  CHECK_EQ(g.Count<ap::event::Disconnected>(), 1);
+  REQUIRE_EQ(g.Count<ap::event::CheckConfirmed>(), 1);
+  const auto* confirmed = g.Last<ap::event::CheckConfirmed>();
+  REQUIRE(confirmed);
+  CHECK_EQ(confirmed->location, 1002);
+  CHECK_FALSE(confirmed->contents);
+}
+
 TEST_CASE("fake_session_progress_wrappers_report_enqueue_failures") {
   fake::Server const server(RoomWith(0));
   ap::SessionConfig cfg;

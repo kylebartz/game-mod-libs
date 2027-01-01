@@ -338,6 +338,9 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
   std::unique_ptr<APClient> ap;
   std::string server, slot_name, password;
   bool slot_connected = false;
+  // At most one live slot can be torn down between polls of ap. Commands run before
+  // the next poll, which is the only way a replacement slot can become connected.
+  std::optional<size_t> lost_disconnect_at;
   std::vector<SessionEvent> frame;         // events of the packets being handled
   std::vector<std::string> package_games;  // packages loaded or fetched while handling them
 
@@ -446,7 +449,16 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
 
     auto events = std::exchange(frame, {});
     std::vector<SessionEvent> keep;
-    for (auto& e : events) {
+    // Even if the frame could not grow, deliver teardown to the client in order.
+    // Its pending confirmations still belong to the old slot, before any replacement.
+    const auto lost = std::exchange(lost_disconnect_at, std::nullopt);
+    for (size_t i = 0; i <= events.size(); ++i) {
+      if (lost == i && hooks.event) {
+        SessionEvent disconnect = event::Disconnected{};
+        static_cast<void>(hooks.event(disconnect));
+      }
+      if (i == events.size()) break;
+      auto& e = events.at(i);
       if (!hooks.event || hooks.event(e)) keep.push_back(std::move(e));
     }
 
@@ -507,6 +519,7 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
       if (hooks.before_disconnect_event) hooks.before_disconnect_event();
       frame.emplace_back(event::Disconnected{});
     } catch (...) {
+      lost_disconnect_at = frame.size();
       try {
         Log(Level::kError, "could not queue the disconnect event");
       } catch (...) {
