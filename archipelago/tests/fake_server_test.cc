@@ -1216,6 +1216,69 @@ TEST_CASE("fake_is_connected_names_only_the_latest_request") {
   CHECK_FALSE(g.client.IsConnected(third));
 }
 
+TEST_CASE("fake_is_proposal_current_names_only_the_answerable_proposal") {
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  bool fail_bind = false;
+  Game g(Game::MakeConfig(dir.path), [&](ap::ClientTestAccess::Operation operation) {
+    if (operation == ap::ClientTestAccess::Operation::kBind && std::exchange(fail_bind, false)) {
+      throw std::runtime_error("injected binding failure");
+    }
+  });
+  g.bind = Game::Bind::kIgnore;  // the test answers
+  CHECK_FALSE(g.client.IsProposalCurrent(0));
+  g.client.LoadSave(ap::SaveBinding::Create());
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 1; }));
+  const auto first = g.LastProposal().proposal_id;
+  CHECK(g.client.IsProposalCurrent(first));
+
+  // Another save on the same connection retires it at once, before a Poll.
+  const auto save = ap::SaveBinding::Create();
+  g.client.LoadSave(save);
+  CHECK_FALSE(g.client.IsProposalCurrent(first));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 2; }));
+  const auto second = g.LastProposal().proposal_id;
+  CHECK(g.client.IsProposalCurrent(second));
+
+  // So does the identical binding loaded again, with or without an unload first.
+  g.client.LoadSave(save);
+  CHECK_FALSE(g.client.IsProposalCurrent(second));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 3; }));
+  const auto third = g.LastProposal().proposal_id;
+  CHECK(g.client.IsProposalCurrent(third));
+  g.client.UnloadSave();
+  CHECK_FALSE(g.client.IsProposalCurrent(third));
+  g.client.LoadSave(save);
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 4; }));
+  const auto fourth = g.LastProposal().proposal_id;
+  CHECK(g.client.IsProposalCurrent(fourth));
+
+  // A current answer whose binding can't commit leaves the proposal current, still unbound.
+  fail_bind = true;
+  REQUIRE(g.client.AnswerBind(fourth, ap::BindDecision::kConfirm));
+  CHECK_FALSE(fail_bind);
+  CHECK_FALSE(g.client.Binding().Bound());
+  CHECK(g.client.IsProposalCurrent(fourth));
+
+  // A decline ends it; so does a new connection request.
+  REQUIRE(g.client.AnswerBind(fourth, ap::BindDecision::kDecline));
+  CHECK_FALSE(g.client.IsProposalCurrent(fourth));
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 5; }));
+  const auto fifth = g.LastProposal().proposal_id;
+  CHECK(g.client.IsProposalCurrent(fifth));
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  CHECK_FALSE(g.client.IsProposalCurrent(fifth));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::BindProposed>() == 6; }));
+
+  // A confirmation that commits ends it too.
+  const auto sixth = g.LastProposal().proposal_id;
+  REQUIRE(g.client.AnswerBind(sixth, ap::BindDecision::kConfirm));
+  CHECK(g.client.Binding().Bound());
+  CHECK_FALSE(g.client.IsProposalCurrent(sixth));
+}
+
 TEST_CASE("fake_connection_ids_are_unique_across_clients") {
   TempDir const dir;
   fake::Server const server(RoomWith(0));

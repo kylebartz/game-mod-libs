@@ -174,6 +174,11 @@ class Client {
   // Confirmation can open, merge and rename logs and read caches synchronously. A current
   // answer that encounters an operational error reports it through Log, when available.
   [[nodiscard]] bool AnswerBind(uint64_t proposal_id, BindDecision decision) noexcept;
+  // Whether AnswerBind(proposal_id, ...) would reach a current proposal now: false once it is
+  // declined or its confirmation commits, the save is unloaded or any save is loaded (the same
+  // binding again included), or its connection is retired. A confirmation that could not commit
+  // leaves it current. Lets a game show only a proposal it can still answer.
+  [[nodiscard]] bool IsProposalCurrent(uint64_t proposal_id) const noexcept;
 
   // The events since the last call, in order (SPEC.md, "Events"). Call it every frame.
   std::vector<Event> Poll();

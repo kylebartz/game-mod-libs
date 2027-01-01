@@ -156,6 +156,11 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     reloaded module that links it) numbers from the start, so a game drops kept IDs on reload. With both, a game can tell whether a `Connected` it polled
     answers its own request before acting on it (for example before creating a save for that
     room).
+    `IsProposalCurrent(proposal_id)` says whether `AnswerBind()` would reach that proposal now.
+    It turns false once the proposal is declined or its confirmation commits, once the save is
+    unloaded or any save is loaded (the same binding again included), and once its connection is
+    retired. A confirmation that reached it but could not commit leaves it current, as above. A
+    game that polls a `BindProposed` and shows it later checks it before showing it.
 *   Declined, the save stays unbound and is proposed again on the next `Connect()` (not again in
     the same connection).
 *   Confirmed, the save binds: its own log is merged into the slot's log with an atomic file

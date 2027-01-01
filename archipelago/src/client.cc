@@ -1091,6 +1091,15 @@ void Client::ConfirmBind() { (void)AnswerCurrentBind(std::nullopt, BindDecision:
 
 void Client::DeclineBind() { (void)AnswerCurrentBind(std::nullopt, BindDecision::kDecline); }
 
+bool Client::IsProposalCurrent(uint64_t proposal_id) const noexcept {
+  try {
+    std::scoped_lock const lock(impl_->m);
+    return impl_->proposal_id == proposal_id && impl_->CanAnswerBind();
+  } catch (...) {
+    return false;
+  }
+}
+
 bool Client::AnswerBind(uint64_t proposal_id, BindDecision decision) noexcept {
   return AnswerCurrentBind(proposal_id, decision);
 }
