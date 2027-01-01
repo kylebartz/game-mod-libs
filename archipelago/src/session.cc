@@ -325,6 +325,7 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
   std::optional<uint64_t> dispatch_failure;
   uint64_t requested_connection = 0;  // advanced synchronously by Connect() and Disconnect()
   uint64_t active_request = 0;        // request currently processed by the I/O thread
+  bool want_connection = false;       // stays true through drops and automatic reconnects
   struct Names {
     std::unordered_map<int64_t, std::string> items, locations;
   };
@@ -336,7 +337,6 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
   std::thread io;
   std::unique_ptr<APClient> ap;
   std::string server, slot_name, password;
-  bool want_connection = false;
   bool slot_connected = false;
   std::vector<SessionEvent> frame;         // events of the packets being handled
   std::vector<std::string> package_games;  // packages loaded or fetched while handling them
@@ -500,16 +500,19 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     state = s;
   }
 
-  void MakeConnection(uint64_t request) {
-    {
-      std::scoped_lock const lock(m);
-      active_request = request;
-      state = ConnectionState::kDisconnected;
-    }
+  void MakeConnection(uint64_t request, bool connect) {
+    // Publish a completed disconnect only after the old socket has been torn down. Until
+    // then active_request differs from requested_connection, even between retry attempts.
     ap = nullptr;
     if (slot_connected) frame.emplace_back(event::Disconnected{});
     slot_connected = false;
-    if (!want_connection || server.empty()) return;
+    {
+      std::scoped_lock const lock(m);
+      active_request = request;
+      want_connection = connect;
+      state = ConnectionState::kDisconnected;
+    }
+    if (!connect || server.empty()) return;
 
     try {
       ap = std::make_unique<APClient>(cfg.uuid, cfg.game, server, cfg.ca_file, &store,
@@ -746,8 +749,7 @@ bool Session::TryConnect(ConnectRequest connection) noexcept {
           impl->server = std::move(connection.server);
           impl->slot_name = std::move(connection.slot_name);
           impl->password = std::move(connection.password);
-          impl->want_connection = true;
-          impl->MakeConnection(request);
+          impl->MakeConnection(request, true);
         });
   } catch (...) {
     return false;
@@ -758,10 +760,8 @@ bool Session::TryConnect(ConnectRequest connection) noexcept {
 bool Session::TryDisconnect() noexcept {
   try {
     if (impl_->hooks.before_disconnect) impl_->hooks.before_disconnect();
-    impl_->PostConnection([impl = impl_.get()](uint64_t request) {
-      impl->want_connection = false;
-      impl->MakeConnection(request);
-    });
+    impl_->PostConnection(
+        [impl = impl_.get()](uint64_t request) { impl->MakeConnection(request, false); });
   } catch (...) {
     return false;
   }
@@ -805,6 +805,12 @@ ConnectionState Session::State() const {
 
 bool Session::IsConnected(uint64_t connection_id) const {
   return impl_->IsConnected(connection_id);
+}
+
+bool Session::IsDisconnected() const {
+  std::scoped_lock const lock(impl_->m);
+  return impl_->state == ConnectionState::kDisconnected && !impl_->want_connection &&
+         impl_->active_request == impl_->requested_connection;
 }
 
 bool Session::SendProgress(uint64_t connection_id, const std::vector<int64_t>& locations,

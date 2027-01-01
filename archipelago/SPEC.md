@@ -135,8 +135,8 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     answers with `AnswerBind(proposal_id, decision)`. The answer applies only to that outstanding
     proposal. It returns false if the connection or proposal changed, the save was replaced, or
     the proposal was already answered. A current answer that fails reports an operational error
-    through `Log` when possible. If binding could not commit, the proposal and its checks remain
-    available. Requesting `Connect()` or `Disconnect()` retires the previous connection for binding
+    through `Log` when possible. If binding could not commit, its checks remain available.
+    Queueing a connection or disconnect request retires the previous connection for binding
     and queued progress immediately. Re-sync readiness also expires with the connection.
     With `Config::confirm_bind = false` it binds at once without
     asking. On an operational failure before automatic binding commits, the save stays unbound
@@ -150,12 +150,16 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     queued: its server can still be unreachable or refuse the slot, which a `Refused` event or
     no `Connected` shows. `IsConnected(connection_id)` says whether a `Connected` event's
     connection is the one the latest connection request asked for and is still connected: false
-    as soon as a newer `Connect()`, `RequestConnect()` or `Disconnect()` is requested, after a
-    drop, and for the ID of another connection. Connection IDs are unique within one loaded copy
+    as soon as a newer connection or disconnect request is queued, after a drop, and for the ID
+    of another connection. Connection IDs are unique within one loaded copy
     of the library, so one kept from another `Client` of that copy is never connected; a copy
     loaded again (a reloaded module that links it) numbers from the start, so a game drops kept
     IDs on reload. With both, a game can tell whether a `Connected` it polled answers its own
     request before acting on it (for example before creating a save for that room).
+    `IsDisconnected()` is true at startup and once the latest request has finished a manual
+    disconnect. It is false from the moment a connection request is queued, including during
+    automatic retries when `State()` can read `kDisconnected`. A request that fails to queue
+    leaves the previous request in effect.
     `IsProposalCurrent(proposal_id)` says whether `AnswerBind()` would reach that proposal now.
     It turns false once the proposal is declined or its confirmation commits, once the save is
     unloaded or any save is loaded (the same binding again included), and once its connection is
@@ -671,14 +675,19 @@ all), checks, the goal and scouts. It passes on `Connected`, `Disconnected`, `Re
 | `Retrieved`, `SetReply` | answers to the mod's data storage requests |
 | `Log` | a warning or note for the mod's log (the only text, and not for players) |
 
+When a slot handshake proposes a binding, `BindProposed` immediately precedes its `Connected`
+in the same `Poll()` batch. A proposal for a save loaded on an existing connection does not
+repeat `Connected`. Check that the connection and proposal are still current before showing it.
+
 Items are pulled (`PendingItems`, `PendingCount`), so there is no event for them.
 
 ## Part 2: the integration contract
 
 ### Connecting
 
-*   The integration **MUST** call `Connect()` when the game is ready to connect; the library
-    doesn't connect by itself. Before or after loading a save both work.
+*   The integration **MUST** call `Connect()` or `RequestConnect()` when the game is ready to
+    connect. The library doesn't start a connection by itself. Before or after loading a save
+    both work.
 *   It **MUST NOT** reconnect on its own after a drop; the library does.
 
 ### Saves

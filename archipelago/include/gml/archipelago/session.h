@@ -232,6 +232,7 @@ class Session {
                                 uint64_t round) noexcept;
   void ConnectSlot();  // sends Connect again now (the slot to connect changed)
   [[nodiscard]] bool IsConnected(uint64_t connection_id) const;
+  [[nodiscard]] bool IsDisconnected() const;
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

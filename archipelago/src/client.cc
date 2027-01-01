@@ -1065,6 +1065,14 @@ bool Client::IsConnected(uint64_t connection_id) const noexcept {
   }
 }
 
+bool Client::IsDisconnected() const noexcept {
+  try {
+    return impl_->session->IsDisconnected();
+  } catch (...) {
+    return false;
+  }
+}
+
 void Client::LoadSave(const SaveBinding& b) {
   std::scoped_lock const lock(impl_->m);
   auto& i = *impl_;

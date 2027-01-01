@@ -160,6 +160,10 @@ class Client {
   // here; a copy loaded again (a reloaded module that links it) numbers from the start.
   [[nodiscard]] bool IsConnected(uint64_t connection_id) const noexcept;
 
+  // True at startup or after the latest request has finished disconnecting. False while a
+  // connection request is pending or the library is waiting to reconnect after a drop.
+  [[nodiscard]] bool IsDisconnected() const noexcept;
+
   // The save the player is in. A new save starts as SaveBinding::Create(): unbound, with its own
   // check log, until it binds to the first slot it connects to.
   void LoadSave(const SaveBinding& binding);

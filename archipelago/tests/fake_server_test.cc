@@ -20,6 +20,7 @@
 #include <fstream>
 #include <functional>
 #include <ios>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <new>
@@ -1181,6 +1182,80 @@ TEST_CASE("fake_request_connect_reports_a_queue_failure_and_keeps_the_room") {
   }));
   CHECK_EQ(server.Count("Connect"), 1U);
   CHECK(g.client.AnswerBind(g.LastProposal().proposal_id, ap::BindDecision::kConfirm));
+}
+
+TEST_CASE("fake_disconnected_requires_a_finished_manual_disconnect") {
+  using Operation = ap::ClientTestAccess::Operation;
+  TempDir const dir;
+  fake::Server server(RoomWith(0));
+  bool fail = true;
+  Game g(Game::MakeConfig(dir.path), [&](Operation op) {
+    if (fail && (op == Operation::kConnect || op == Operation::kDisconnect)) InjectFailure();
+  });
+  CHECK(g.client.IsDisconnected());
+  CHECK_FALSE(g.client.RequestConnect(server.Url(), "Player"));
+  CHECK(g.client.IsDisconnected());
+
+  fail = false;
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  CHECK_FALSE(g.client.IsDisconnected());
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+  CHECK_FALSE(g.client.IsDisconnected());
+
+  // Losing the socket leaves the reconnect active even between attempts. A request that
+  // cannot be queued must leave that reconnect alone.
+  server.Stop();
+  REQUIRE(fake::WaitUntil([&] { return g.client.State() == ap::ConnectionState::kDisconnected; }));
+  CHECK_FALSE(g.client.IsDisconnected());
+  fail = true;
+  CHECK_FALSE(g.client.RequestConnect(server.Url(), "Player"));
+  CHECK_FALSE(g.client.IsDisconnected());
+  CHECK_FALSE(g.client.RequestDisconnect());
+  CHECK_FALSE(g.client.IsDisconnected());
+
+  fail = false;
+  REQUIRE(g.client.RequestDisconnect());
+  REQUIRE(fake::WaitUntil([&] { return g.client.IsDisconnected(); }));
+  CHECK(g.client.State() == ap::ConnectionState::kDisconnected);
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  CHECK_FALSE(g.client.IsDisconnected());
+}
+
+TEST_CASE("fake_poll_pairs_a_handshake_proposal_with_its_connected_event") {
+  TempDir const dir;
+  fake::Server const server(RoomWith(0));
+  Game g(dir.path);
+  g.client.LoadSave(ap::SaveBinding::Create());
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  std::vector<ap::Event> batch;
+  REQUIRE(fake::WaitUntil([&] {
+    batch = g.client.Poll();
+    return CountOf<ap::event::Connected>(batch) != 0 ||
+           CountOf<ap::event::BindProposed>(batch) != 0;
+  }));
+  REQUIRE_EQ(CountOf<ap::event::BindProposed>(batch), 1U);
+  REQUIRE_EQ(CountOf<ap::event::Connected>(batch), 1U);
+  const auto it = std::ranges::find_if(
+      batch, [](const ap::Event& e) { return std::holds_alternative<ap::event::BindProposed>(e); });
+  REQUIRE(it != batch.end());
+  const auto& proposal = std::get<ap::event::BindProposed>(*it);
+  const auto next = std::next(it);
+  REQUIRE(next != batch.end());
+  const auto* connected = std::get_if<ap::event::Connected>(&*next);
+  REQUIRE(connected != nullptr);
+  CHECK_EQ(proposal.seed, connected->seed);
+  CHECK_EQ(proposal.slot, connected->slot);
+  CHECK_EQ(proposal.slot_name, connected->slot_name);
+  CHECK(g.client.IsConnected(connected->connection_id));
+  CHECK(g.client.IsProposalCurrent(proposal.proposal_id));
+
+  // Loading another unbound save on this connection proposes without another handshake.
+  g.client.LoadSave(ap::SaveBinding::Create());
+  const auto loaded = g.client.Poll();
+  CHECK_EQ(CountOf<ap::event::BindProposed>(loaded), 1U);
+  CHECK_EQ(CountOf<ap::event::Connected>(loaded), 0U);
+  CHECK(g.client.IsConnected(connected->connection_id));
+  CHECK_FALSE(g.client.IsProposalCurrent(proposal.proposal_id));
 }
 
 TEST_CASE("fake_is_connected_names_only_the_latest_request") {
