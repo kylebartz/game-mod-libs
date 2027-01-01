@@ -1568,8 +1568,24 @@ TEST_CASE("fake_disconnect_event_failure_releases_the_old_slots_confirmations") 
   REQUIRE(g.RunUntil([&] { return g.client.PendingCheckCount() == 0; }));
   CHECK_EQ(g.Count<ap::event::CheckConfirmed>(), 0);
 
-  REQUIRE(g.client.RequestDisconnect());
-  REQUIRE(g.RunUntil([&] { return g.client.IsDisconnected() && g.Logged("disconnect event"); }));
+  SUBCASE("manual stop") {
+    REQUIRE(g.client.RequestDisconnect());
+    REQUIRE(g.RunUntil([&] { return g.client.IsDisconnected() && g.Logged("disconnect event"); }));
+  }
+  SUBCASE("replacement") {
+    REQUIRE_EQ(g.Count<ap::event::Connected>(), 1);
+    REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+    REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 2; }));
+    // Both events describe the retiring slot and must precede the next handshake.
+    int handshakes = 0;
+    for (const auto& event : g.events) {
+      if (std::holds_alternative<ap::event::Connected>(event)) ++handshakes;
+      if (std::holds_alternative<ap::event::CheckConfirmed>(event) ||
+          std::holds_alternative<ap::event::Disconnected>(event)) {
+        CHECK_EQ(handshakes, 1);
+      }
+    }
+  }
   CHECK_EQ(std::ranges::count_if(g.events,
                                  [](const ap::Event& event) {
                                    const auto* log = std::get_if<ap::event::Log>(&event);
