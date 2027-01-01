@@ -176,8 +176,10 @@ class Client {
   [[nodiscard]] bool AnswerBind(uint64_t proposal_id, BindDecision decision) noexcept;
   // Whether AnswerBind(proposal_id, ...) would reach a current proposal now: false once it is
   // declined or its confirmation commits, the save is unloaded or any save is loaded (the same
-  // binding again included), or its connection is retired. A confirmation that could not commit
-  // leaves it current. Lets a game show only a proposal it can still answer.
+  // binding again included), or its connection is retired. A confirmation that failed before
+  // committing leaves it current unless it was replaced: one that found new checks in the save's
+  // log retires it and proposes again, so those checks need a fresh answer. Lets a game show
+  // only a proposal it can still answer.
   [[nodiscard]] bool IsProposalCurrent(uint64_t proposal_id) const noexcept;
 
   // The events since the last call, in order (SPEC.md, "Events"). Call it every frame.
