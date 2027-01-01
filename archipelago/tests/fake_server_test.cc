@@ -67,7 +67,8 @@ struct SessionTestAccess {
                                                      .before_progress = std::move(before_progress),
                                                      .before_probe = {},
                                                      .before_dispatch_progress = {},
-                                                     .before_disconnect = {}});
+                                                     .before_disconnect = {},
+                                                     .before_disconnect_event = {}});
   }
 };
 
@@ -1297,7 +1298,7 @@ TEST_CASE("fake_is_proposal_current_names_only_the_answerable_proposal") {
   bool fail_bind = false;
   Game g(Game::MakeConfig(dir.path), [&](ap::ClientTestAccess::Operation operation) {
     if (operation == ap::ClientTestAccess::Operation::kBind && std::exchange(fail_bind, false)) {
-      throw std::runtime_error("injected binding failure");
+      InjectFailure();
     }
   });
   g.bind = Game::Bind::kIgnore;  // the test answers
@@ -1521,6 +1522,32 @@ TEST_CASE("fake_two_sessions_tear_down_at_once") {
   second.reset();
   first.reset();
   CHECK(fake::WaitUntil([&] { return server.OpenConnections() == 0; }));
+}
+
+TEST_CASE("fake_disconnect_event_failure_cannot_strand_a_connection_request") {
+  fake::Server const server(RoomWith(0));
+  TempDir const dir;
+  std::atomic<bool> injected = false;
+  Game g(Game::MakeConfig(dir.path), [&](ap::ClientTestAccess::Operation op) {
+    if (op == ap::ClientTestAccess::Operation::kDisconnectEvent) {
+      injected = true;
+      InjectFailure();
+    }
+  });
+  REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+  REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 1; }));
+
+  SUBCASE("manual stop") {
+    REQUIRE(g.client.RequestDisconnect());
+    REQUIRE(fake::WaitUntil([&] { return injected && g.client.IsDisconnected(); }));
+    CHECK_EQ(server.Count("Connect"), 1);
+  }
+  SUBCASE("replacement") {
+    REQUIRE(g.client.RequestConnect(server.Url(), "Player"));
+    REQUIRE(g.RunUntil([&] { return g.Count<ap::event::Connected>() == 2; }));
+    CHECK(injected);
+    CHECK_FALSE(g.client.IsDisconnected());
+  }
 }
 
 TEST_CASE("fake_session_progress_wrappers_report_enqueue_failures") {

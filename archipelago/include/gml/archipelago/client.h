@@ -270,6 +270,7 @@ class Client {
     kAfterBind,
     kConnect,
     kDisconnect,
+    kDisconnectEvent,
     kPrepareProgress,
     kSendProgress,
     kAfterTick,

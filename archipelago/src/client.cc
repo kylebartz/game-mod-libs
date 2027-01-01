@@ -76,6 +76,7 @@ struct Client::Impl {
       hooks.before_probe = [this] { before_operation(Operation::kQueueProbe); };
       hooks.before_dispatch_progress = [this] { before_operation(Operation::kDispatchProgress); };
       hooks.before_disconnect = [this] { before_operation(Operation::kDisconnect); };
+      hooks.before_disconnect_event = [this] { before_operation(Operation::kDisconnectEvent); };
     }
 
     std::scoped_lock const lock(m);  // the hooks wait for `session`

@@ -159,7 +159,9 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     `IsDisconnected()` is true at startup and once the latest request has finished a manual
     disconnect. It is false from the moment a connection request is queued, including during
     automatic retries when `State()` can read `kDisconnected`. A request that fails to queue
-    leaves the previous request in effect.
+    leaves the previous request in effect. If queueing the disconnect event fails after
+    teardown, the stop still takes effect or the requested replacement connection proceeds.
+    The library reports the failure through `Log` when possible.
     `IsProposalCurrent(proposal_id)` says whether `AnswerBind()` would reach that proposal now.
     It turns false once the proposal is declined or its confirmation commits, once the save is
     unloaded or any save is loaded (the same binding again included), and once its connection is

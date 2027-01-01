@@ -500,18 +500,33 @@ struct Session::Impl final : wswrap::Observer, detail::ApLog {
     state = s;
   }
 
+  // The frame can fail to allocate after teardown. Never lose a replacement request
+  // to that notification, even if there is no storage for the diagnostic either.
+  void ReportDisconnect() noexcept {
+    try {
+      if (hooks.before_disconnect_event) hooks.before_disconnect_event();
+      frame.emplace_back(event::Disconnected{});
+    } catch (...) {
+      try {
+        Log(Level::kError, "could not queue the disconnect event");
+      } catch (...) {
+        return;
+      }
+    }
+  }
+
   void MakeConnection(uint64_t request, bool connect) {
     // Publish a completed disconnect only after the old socket has been torn down. Until
     // then active_request differs from requested_connection, even between retry attempts.
     ap = nullptr;
-    if (slot_connected) frame.emplace_back(event::Disconnected{});
-    slot_connected = false;
+    const bool notify = std::exchange(slot_connected, false);
     {
       std::scoped_lock const lock(m);
       active_request = request;
       want_connection = connect;
       state = ConnectionState::kDisconnected;
     }
+    if (notify) ReportDisconnect();
     if (!connect || server.empty()) return;
 
     try {
