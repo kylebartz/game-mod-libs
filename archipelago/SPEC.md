@@ -148,14 +148,14 @@ A new save starts **unbound**. It binds to the first slot it successfully connec
     logging nothing, if it could not be queued; the current connection and proposal then stay
     active and the earlier request stays the latest. True means only that the request was
     queued: its server can still be unreachable or refuse the slot, which a `Refused` event or
-    no `Connected` shows. `IsConnected(connection_id)` says whether a `Connected` event's connection is the one
-    the latest connection request asked for and is still connected: false as soon as a newer
-    `Connect()`, `RequestConnect()` or `Disconnect()` is requested, after a drop, and for the ID
-    of another connection. Connection IDs are unique within one loaded copy of the library, so
-    one kept from another `Client` of that copy is never connected; a copy loaded again (a
-    reloaded module that links it) numbers from the start, so a game drops kept IDs on reload. With both, a game can tell whether a `Connected` it polled
-    answers its own request before acting on it (for example before creating a save for that
-    room).
+    no `Connected` shows. `IsConnected(connection_id)` says whether a `Connected` event's
+    connection is the one the latest connection request asked for and is still connected: false
+    as soon as a newer `Connect()`, `RequestConnect()` or `Disconnect()` is requested, after a
+    drop, and for the ID of another connection. Connection IDs are unique within one loaded copy
+    of the library, so one kept from another `Client` of that copy is never connected; a copy
+    loaded again (a reloaded module that links it) numbers from the start, so a game drops kept
+    IDs on reload. With both, a game can tell whether a `Connected` it polled answers its own
+    request before acting on it (for example before creating a save for that room).
     `IsProposalCurrent(proposal_id)` says whether `AnswerBind()` would reach that proposal now.
     It turns false once the proposal is declined or its confirmation commits, once the save is
     unloaded or any save is loaded (the same binding again included), and once its connection is
